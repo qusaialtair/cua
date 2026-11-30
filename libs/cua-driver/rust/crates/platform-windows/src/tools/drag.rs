@@ -8,12 +8,12 @@ use cua_driver_core::{
     tool::{Tool, ToolDef},
     tool_args::parse_typed_projection,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::impl_::{
-    ToolState, bitmap_to_screen, overlay_glide_to, pin_overlay_above, resolve_cursor_key,
-    restore_foreground_polling_best_effort, screenshot_scale, winui3_background_gesture,
+    bitmap_to_screen, overlay_glide_to, pin_overlay_above, resolve_cursor_key,
+    restore_foreground_polling_best_effort, screenshot_scale, winui3_background_gesture, ToolState,
 };
 
 fn invalid_drag_path(message: impl Into<String>) -> ToolResult {
@@ -23,36 +23,31 @@ fn invalid_drag_path(message: impl Into<String>) -> ToolResult {
     }))
 }
 
-/// Normalize the Windows polyline extension before the typed DragInput
-/// projection sees the call. `path` is complete and ordered, in the same
-/// coordinate frame as from/to. Missing endpoints are inserted so legacy
-/// endpoint parsing remains unchanged.
-fn normalize_drag_args(
-    mut args: Value,
-) -> std::result::Result<(Value, Option<Vec<(f64, f64)>>), ToolResult> {
-    let Some(path_value) = args.get("path").cloned() else {
-        return Ok((args, None));
-    };
-    let Some(items) = path_value.as_array() else {
-        return Err(invalid_drag_path(
-            "drag path must be an array of at least two {x,y} points",
-        ));
+type DragPoint = (f64, f64);
+type DragStroke = Vec<DragPoint>;
+type DragStrokes = Vec<DragStroke>;
+
+fn parse_drag_points(value: &Value, label: &str) -> std::result::Result<DragStroke, ToolResult> {
+    let Some(items) = value.as_array() else {
+        return Err(invalid_drag_path(format!(
+            "{label} must be an array of at least two {{x,y}} points"
+        )));
     };
     if !(2..=64).contains(&items.len()) {
-        return Err(invalid_drag_path(
-            "drag path must contain between 2 and 64 points",
-        ));
+        return Err(invalid_drag_path(format!(
+            "{label} must contain between 2 and 64 points"
+        )));
     }
     let mut path = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let Some(object) = item.as_object() else {
             return Err(invalid_drag_path(format!(
-                "drag path point {index} must be an object with numeric x and y fields"
+                "{label} point {index} must be an object with numeric x and y fields"
             )));
         };
         if object.len() != 2 {
             return Err(invalid_drag_path(format!(
-                "drag path point {index} must contain only x and y"
+                "{label} point {index} must contain only x and y"
             )));
         }
         let (Some(x), Some(y)) = (
@@ -60,58 +55,191 @@ fn normalize_drag_args(
             object.get("y").and_then(Value::as_f64),
         ) else {
             return Err(invalid_drag_path(format!(
-                "drag path point {index} must contain numeric x and y"
+                "{label} point {index} must contain numeric x and y"
             )));
         };
         if !x.is_finite() || !y.is_finite() {
             return Err(invalid_drag_path(format!(
-                "drag path point {index} coordinates must be finite"
+                "{label} point {index} coordinates must be finite"
             )));
         }
         path.push((x, y));
     }
+    Ok(path)
+}
 
+fn endpoint_values(args: &Value) -> [Option<f64>; 4] {
     let endpoint = |key: &str| args.get(key).and_then(Value::as_f64);
-    let endpoints = [
+    [
         endpoint("from_x"),
         endpoint("from_y"),
         endpoint("to_x"),
         endpoint("to_y"),
-    ];
-    let present = endpoints.iter().filter(|value| value.is_some()).count();
-    if present != 0 && present != 4 {
+    ]
+}
+
+/// Normalize the Windows polyline/multi-stroke extension before the typed
+/// DragInput projection sees the call. `path` is one complete ordered
+/// polyline; `strokes` is an ordered list of disconnected complete polylines.
+/// Missing endpoints are inserted so legacy endpoint parsing remains unchanged.
+fn normalize_drag_args(
+    mut args: Value,
+) -> std::result::Result<(Value, Option<DragStrokes>), ToolResult> {
+    let has_path = args.get("path").is_some();
+    let has_strokes = args.get("strokes").is_some();
+    if has_path && has_strokes {
         return Err(invalid_drag_path(
-            "when any drag endpoint is provided, from_x/from_y/to_x/to_y are all required",
+            "drag path and strokes are alternative shapes; provide only one",
         ));
     }
-    if present == 4 {
-        let (fx, fy, tx, ty) = (
-            endpoints[0].expect("checked present"),
-            endpoints[1].expect("checked present"),
-            endpoints[2].expect("checked present"),
-            endpoints[3].expect("checked present"),
-        );
-        let first = path[0];
-        let last = *path.last().expect("path length checked");
-        let close = |a: f64, b: f64| (a - b).abs() <= 0.75;
-        if !close(fx, first.0) || !close(fy, first.1) || !close(tx, last.0) || !close(ty, last.1) {
+    if !has_path && !has_strokes {
+        return Ok((args, None));
+    }
+
+    let endpoints = endpoint_values(&args);
+    let present = endpoints.iter().filter(|value| value.is_some()).count();
+
+    let strokes: DragStrokes = if has_strokes {
+        if present != 0 {
             return Err(invalid_drag_path(
-                "drag endpoints must match the first and last path points when both are provided",
+                "drag endpoints must be omitted when strokes are provided; the outer endpoints are derived from the first and last strokes",
             ));
         }
-    }
-    if let Some(object) = args.as_object_mut() {
-        object.remove("path");
-        if present == 0 {
+        let Some(items) = args.get("strokes").and_then(Value::as_array) else {
+            return Err(invalid_drag_path(
+                "drag strokes must be an array of disconnected polylines",
+            ));
+        };
+        if !(1..=16).contains(&items.len()) {
+            return Err(invalid_drag_path(
+                "drag strokes must contain between 1 and 16 disconnected polylines",
+            ));
+        }
+        let mut strokes = Vec::with_capacity(items.len());
+        let mut total_points = 0usize;
+        for (index, item) in items.iter().enumerate() {
+            let stroke = parse_drag_points(item, &format!("drag stroke {index}"))?;
+            total_points += stroke.len();
+            if total_points > 256 {
+                return Err(invalid_drag_path(
+                    "drag strokes must contain at most 256 total points",
+                ));
+            }
+            strokes.push(stroke);
+        }
+        strokes
+    } else {
+        if present != 0 && present != 4 {
+            return Err(invalid_drag_path(
+                "when any drag endpoint is provided, from_x/from_y/to_x/to_y are all required",
+            ));
+        }
+        let path = parse_drag_points(args.get("path").expect("has_path checked"), "drag path")?;
+        if present == 4 {
+            let (fx, fy, tx, ty) = (
+                endpoints[0].expect("checked present"),
+                endpoints[1].expect("checked present"),
+                endpoints[2].expect("checked present"),
+                endpoints[3].expect("checked present"),
+            );
             let first = path[0];
             let last = *path.last().expect("path length checked");
+            let close = |a: f64, b: f64| (a - b).abs() <= 0.75;
+            if !close(fx, first.0)
+                || !close(fy, first.1)
+                || !close(tx, last.0)
+                || !close(ty, last.1)
+            {
+                return Err(invalid_drag_path(
+                    "drag endpoints must match the first and last path points when both are provided",
+                ));
+            }
+        }
+        vec![path]
+    };
+
+    let first = *strokes
+        .first()
+        .and_then(|stroke| stroke.first())
+        .expect("at least one stroke");
+    let last = *strokes
+        .last()
+        .and_then(|stroke| stroke.last())
+        .expect("at least one stroke point");
+    if let Some(object) = args.as_object_mut() {
+        object.remove("path");
+        object.remove("strokes");
+        if present == 0 {
             object.insert("from_x".into(), json!(first.0));
             object.insert("from_y".into(), json!(first.1));
             object.insert("to_x".into(), json!(last.0));
             object.insert("to_y".into(), json!(last.1));
         }
     }
-    Ok((args, Some(path)))
+    Ok((args, Some(strokes)))
+}
+
+fn polyline_length(points: &[(i32, i32)]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let dx = f64::from(pair[1].0 - pair[0].0);
+            let dy = f64::from(pair[1].1 - pair[0].1);
+            (dx * dx + dy * dy).sqrt()
+        })
+        .sum()
+}
+
+/// Split one total movement/time budget across strokes in proportion to
+/// arc length. The cumulative rounding keeps the duration sum exact; step
+/// counts have a minimum of one per stroke, so `steps` remains an approximate
+/// budget just as interior vertices already are.
+fn allocate_stroke_budget(strokes: &[Vec<(i32, i32)>], total: u64, minimum: u64) -> Vec<u64> {
+    if strokes.is_empty() {
+        return Vec::new();
+    }
+    let lengths: Vec<f64> = strokes
+        .iter()
+        .map(|stroke| polyline_length(stroke))
+        .collect();
+    let total_length: f64 = lengths.iter().sum();
+    if total == 0 {
+        return vec![minimum.min(total); strokes.len()];
+    }
+    if total_length <= f64::EPSILON {
+        let base = total / strokes.len() as u64;
+        let extra = total % strokes.len() as u64;
+        return (0..strokes.len())
+            .map(|index| (base + u64::from((index as u64) < extra)).max(minimum))
+            .collect();
+    }
+    let mut out = Vec::with_capacity(strokes.len());
+    let mut prior_target = 0u64;
+    let mut cumulative = 0.0f64;
+    for (index, length) in lengths.iter().enumerate() {
+        cumulative += length;
+        let target = if index + 1 == lengths.len() {
+            total
+        } else {
+            (total as f64 * cumulative / total_length).round() as u64
+        };
+        out.push(target.saturating_sub(prior_target).max(minimum));
+        prior_target = target;
+    }
+    out
+}
+
+fn stroke_budgets(
+    strokes: &[Vec<(i32, i32)>],
+    duration_ms: u64,
+    steps: usize,
+) -> (Vec<u64>, Vec<usize>) {
+    let durations = allocate_stroke_budget(strokes, duration_ms, 0);
+    let step_counts = allocate_stroke_budget(strokes, steps as u64, 1)
+        .into_iter()
+        .map(|count| count as usize)
+        .collect();
+    (durations, step_counts)
 }
 
 async fn track_overlay_drag_path(
@@ -149,6 +277,35 @@ async fn track_overlay_drag_path(
     crate::overlay::send_command(key, cursor_overlay::OverlayCommand::SetPressed(false));
 }
 
+fn overlay_strokes_from_screen(strokes: &[Vec<(i32, i32)>]) -> Vec<Vec<(f64, f64)>> {
+    strokes
+        .iter()
+        .map(|stroke| {
+            stroke
+                .iter()
+                .map(|(x, y)| (f64::from(*x), f64::from(*y)))
+                .collect()
+        })
+        .collect()
+}
+
+async fn track_overlay_drag_strokes(
+    key: String,
+    strokes: Vec<Vec<(f64, f64)>>,
+    durations: Vec<u64>,
+    step_counts: Vec<usize>,
+) {
+    for (index, stroke) in strokes.into_iter().enumerate() {
+        track_overlay_drag_path(
+            key.clone(),
+            stroke,
+            durations.get(index).copied().unwrap_or(0),
+            step_counts.get(index).copied().unwrap_or(1),
+        )
+        .await;
+    }
+}
+
 // ── drag ─────────────────────────────────────────────────────────────────────
 
 pub struct DragTool {
@@ -162,7 +319,7 @@ impl Tool for DragTool {
     fn def(&self) -> &ToolDef {
         DRAG_DEF.get_or_init(|| ToolDef {
             name: "drag".into(),
-            description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y), or along a complete ordered `path` polyline, in window-local screenshot pixels. \
+            description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y), or along a complete ordered `path` polyline or ordered disconnected `strokes` polylines, in window-local screenshot pixels. \
                           duration_ms (default 500) is the wall-clock budget; steps (default 20) interpolates intermediate \
                           WM_MOUSEMOVE events along the path. Background delivery does not steal focus; delivery_mode:\"foreground\" \
                           activates the target and refuses with foreground_unavailable, sending nothing, when another window still \
@@ -174,8 +331,8 @@ impl Tool for DragTool {
                           SendInput. Background drags with modifiers return background_unavailable because posted messages and \
                           pen injection cannot carry live modifier-key state. When delivery_mode is omitted, \
                           allow_foreground_fallback:true permits this one call to use the foreground SendInput rung after \
-                          the driver determines that no background route can deliver the stroke. \n                          Pass visual_verify:true to compare raw window captures before/after the drag and return bounded pixel evidence in `visual_verify`.".into(),
-            input_schema: json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]}],"properties":{
+                          the driver determines that no background route can deliver the stroke. \n                          Pass visual_verify:true to compare raw window captures before/after the drag and return bounded pixel evidence in `visual_verification`.".into(),
+            input_schema: json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]},{"required":["strokes"]}],"properties":{
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "scope":{"type":"string","enum":["window","desktop"],"description":"Use desktop with no pid/window_id for screen-absolute coordinates."},
                 "pid":{"type":"integer","description":"Target process ID."},
@@ -185,14 +342,15 @@ impl Tool for DragTool {
                 "to_x":{"type":"number","description":"Drag-end X in window-local screenshot pixels."},
                 "to_y":{"type":"number","description":"Drag-end Y in window-local screenshot pixels."},
                 "path":{"type":"array","minItems":2,"maxItems":64,"description":"Optional complete ordered polyline including its start and end points. Points use the same coordinate frame as from/to. When endpoints are also provided they must match the first and last path points. Windows Cua+ extension.","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"}},"additionalProperties":false}},
-                "duration_ms":{"type":"integer","minimum":0,"maximum":10000,"description":"Wall-clock duration of drag path. Default: 500."},
-                "steps":{"type":"integer","minimum":1,"maximum":200,"description":"Number of intermediate WM_MOUSEMOVE events. Default: 20."},
+                "strokes":{"type":"array","minItems":1,"maxItems":16,"description":"Optional ordered list of disconnected complete polylines. Each stroke is press-drag-release; the pointer lifts between strokes, so no connector is drawn. Points use the same coordinate frame as from/to. Endpoints must be omitted and are derived from the first/last stroke. duration_ms and steps are total budgets distributed across strokes by arc length. Windows Cua+ extension.","items":{"type":"array","minItems":2,"maxItems":64,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"}},"additionalProperties":false}}},
+                "duration_ms":{"type":"integer","minimum":0,"maximum":10000,"description":"Total wall-clock movement budget across the drag path or strokes. Default: 500."},
+                "steps":{"type":"integer","minimum":1,"maximum":200,"description":"Approximate total movement-event budget across the drag path or strokes. Default: 20."},
                 "modifier": cua_driver_core::tool_schema::modifier_schema(),
                 "button": cua_driver_core::tool_schema::button_schema(),
                 "from_zoom":{"type":"boolean","description":"When true, coordinates are in the last zoom image for this pid."},
                 "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                 "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema(),
-                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verify` (changed pixels/fraction/bounds, or unknown with reason). Opt-in because it adds two window captures."}
+                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verification` (changed pixels/bounds, or unknown with reason). Opt-in because it adds two window captures."}
             },"additionalProperties":false}),
             read_only: false, destructive: true, idempotent: false, open_world: true,
         })
@@ -200,11 +358,11 @@ impl Tool for DragTool {
     async fn invoke(&self, args: Value) -> ToolResult {
         use crate::input::delivery::{DeliveryMode, EventKind};
         use cua_driver_core::tool_args::ArgsExt;
-        let (args, path_local) = match normalize_drag_args(args) {
+        let (args, strokes_local) = match normalize_drag_args(args) {
             Ok(normalized) => normalized,
             Err(error) => return error,
         };
-        let mut path_local = path_local;
+        let mut strokes_local = strokes_local;
         let cursor_key = resolve_cursor_key(&args);
         if args.get("scope").and_then(Value::as_str) == Some("desktop")
             && args.get("pid").is_none()
@@ -226,31 +384,55 @@ impl Tool for DragTool {
                 Ok(hwnd) => hwnd,
                 Err(error) => return ToolResult::error(error.to_string()),
             };
-            let screen_path: Vec<(i32, i32)> = path_local.as_ref().map_or_else(
-                || vec![(from_x, from_y), (to_x, to_y)],
-                |path| {
-                    path.iter()
-                        .map(|(x, y)| (x.round() as i32, y.round() as i32))
+            let screen_strokes: Vec<Vec<(i32, i32)>> = strokes_local.as_ref().map_or_else(
+                || vec![vec![(from_x, from_y), (to_x, to_y)]],
+                |strokes| {
+                    strokes
+                        .iter()
+                        .map(|stroke| {
+                            stroke
+                                .iter()
+                                .map(|(x, y)| (x.round() as i32, y.round() as i32))
+                                .collect()
+                        })
                         .collect()
                 },
             );
-            let overlay_path: Vec<(f64, f64)> = screen_path
-                .iter()
-                .map(|(x, y)| (f64::from(*x), f64::from(*y)))
-                .collect();
-            let native_drag = tokio::task::spawn_blocking(move || {
+            let (stroke_durations, stroke_step_counts) =
+                stroke_budgets(&screen_strokes, duration_ms, steps);
+            let overlay_strokes = overlay_strokes_from_screen(&screen_strokes);
+            let visual_durations = stroke_durations.clone();
+            let visual_steps = stroke_step_counts.clone();
+            let native_drag = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let modifier_refs: Vec<&str> = modifiers.iter().map(String::as_str).collect();
-                crate::input::mouse::send_drag_path_synthesized(
-                    hwnd,
-                    &screen_path,
-                    duration_ms,
-                    steps,
-                    button,
-                    &modifier_refs,
-                )
+                let stroke_total = screen_strokes.len();
+                for (index, stroke) in screen_strokes.iter().enumerate() {
+                    if let Err(error) = crate::input::mouse::send_drag_path_synthesized(
+                        hwnd,
+                        stroke,
+                        stroke_durations[index],
+                        stroke_step_counts[index],
+                        button,
+                        &modifier_refs,
+                    ) {
+                        if index == 0 {
+                            return Err(error);
+                        }
+                        return Err(anyhow::anyhow!(
+                            "multi-stroke drag interrupted at stroke {} of {} after earlier strokes may have been delivered: {error}",
+                            index + 1,
+                            stroke_total,
+                        ));
+                    }
+                }
+                Ok(())
             });
-            let visual_drag =
-                track_overlay_drag_path(cursor_key.clone(), overlay_path, duration_ms, steps);
+            let visual_drag = track_overlay_drag_strokes(
+                cursor_key.clone(),
+                overlay_strokes,
+                visual_durations,
+                visual_steps,
+            );
             let (native_drag, ()) = tokio::join!(native_drag, visual_drag);
             return match native_drag {
                 Ok(Ok(())) => ToolResult::text(format!(
@@ -335,9 +517,11 @@ impl Tool for DragTool {
                     from_y = wy;
                     to_x = wx2;
                     to_y = wy2;
-                    if let Some(path) = path_local.as_mut() {
-                        for point in path.iter_mut() {
-                            *point = ctx.zoom_to_window(point.0, point.1);
+                    if let Some(strokes) = strokes_local.as_mut() {
+                        for stroke in strokes.iter_mut() {
+                            for point in stroke.iter_mut() {
+                                *point = ctx.zoom_to_window(point.0, point.1);
+                            }
                         }
                     }
                 }
@@ -352,10 +536,12 @@ impl Tool for DragTool {
             from_y *= ratio;
             to_x *= ratio;
             to_y *= ratio;
-            if let Some(path) = path_local.as_mut() {
-                for point in path.iter_mut() {
-                    point.0 *= ratio;
-                    point.1 *= ratio;
+            if let Some(strokes) = strokes_local.as_mut() {
+                for stroke in strokes.iter_mut() {
+                    for point in stroke.iter_mut() {
+                        point.0 *= ratio;
+                        point.1 *= ratio;
+                    }
                 }
             }
         }
@@ -383,18 +569,26 @@ impl Tool for DragTool {
         // not the client area top-left (see `bitmap_to_screen` doc).
         let (sx_from, sy_from) = bitmap_to_screen(hwnd, from_x as i32, from_y as i32);
         let (sx_to, sy_to) = bitmap_to_screen(hwnd, to_x as i32, to_y as i32);
-        let screen_path: Vec<(i32, i32)> = path_local.as_ref().map_or_else(
-            || vec![(sx_from, sy_from), (sx_to, sy_to)],
-            |path| {
-                path.iter()
-                    .map(|(x, y)| bitmap_to_screen(hwnd, x.round() as i32, y.round() as i32))
+        let screen_strokes: Vec<Vec<(i32, i32)>> = strokes_local.as_ref().map_or_else(
+            || vec![vec![(sx_from, sy_from), (sx_to, sy_to)]],
+            |strokes| {
+                strokes
+                    .iter()
+                    .map(|stroke| {
+                        stroke
+                            .iter()
+                            .map(|(x, y)| {
+                                bitmap_to_screen(hwnd, x.round() as i32, y.round() as i32)
+                            })
+                            .collect()
+                    })
                     .collect()
             },
         );
-        let overlay_path: Vec<(f64, f64)> = screen_path
-            .iter()
-            .map(|(x, y)| (f64::from(*x), f64::from(*y)))
-            .collect();
+        let (stroke_durations, stroke_step_counts) =
+            stroke_budgets(&screen_strokes, duration_ms, steps);
+        let overlay_strokes = overlay_strokes_from_screen(&screen_strokes);
+        let stroke_count = screen_strokes.len();
 
         // delivery_mode:"background" on WinUI3 / composition-hosted XAML: a
         // pointer drag can't both land and hold the contract — the content
@@ -456,20 +650,36 @@ impl Tool for DragTool {
                     y: sy_from as f64,
                 },
             );
-            let inject_path = screen_path.clone();
-            let inj = tokio::task::spawn_blocking(move || {
-                crate::input::inject::inject_drag_path_screen(
-                    target,
-                    &inject_path,
-                    steps.max(8),
-                    &btn,
-                )
+            let inject_paths = screen_strokes.clone();
+            let inject_durations = stroke_durations.clone();
+            let inject_steps = stroke_step_counts.clone();
+            let inject_visual_steps = inject_steps.clone();
+            let inj = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                let stroke_total = inject_paths.len();
+                for (index, stroke) in inject_paths.iter().enumerate() {
+                    if let Err(error) = crate::input::inject::inject_drag_path_screen(
+                        target,
+                        stroke,
+                        inject_steps[index].max(8),
+                        &btn,
+                    ) {
+                        if index == 0 {
+                            return Err(error);
+                        }
+                        return Err(anyhow::anyhow!(
+                            "multi-stroke drag interrupted at stroke {} of {} after earlier strokes may have been delivered: {error}",
+                            index + 1,
+                            stroke_total,
+                        ));
+                    }
+                }
+                Ok(())
             });
-            let visual_drag = track_overlay_drag_path(
+            let visual_drag = track_overlay_drag_strokes(
                 cursor_key.clone(),
-                overlay_path.clone(),
-                duration_ms,
-                steps,
+                overlay_strokes.clone(),
+                inject_durations,
+                inject_visual_steps,
             );
             let (inj, ()) = tokio::join!(inj, visual_drag);
             return match inj {
@@ -498,23 +708,40 @@ impl Tool for DragTool {
             let prev_fg_addr = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize
             };
-            let send_path = screen_path.clone();
-            let send_result = tokio::task::spawn_blocking(move || {
+            let send_paths = screen_strokes.clone();
+            let send_durations = stroke_durations.clone();
+            let send_steps = stroke_step_counts.clone();
+            let send_visual_durations = send_durations.clone();
+            let send_visual_steps = send_steps.clone();
+            let send_result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let modifier_refs: Vec<&str> = modifiers.iter().map(String::as_str).collect();
-                crate::input::mouse::send_drag_path_synthesized_active(
-                    hwnd,
-                    &send_path,
-                    duration_ms,
-                    steps,
-                    &btn_fg,
-                    &modifier_refs,
-                )
+                let stroke_total = send_paths.len();
+                for (index, stroke) in send_paths.iter().enumerate() {
+                    if let Err(error) = crate::input::mouse::send_drag_path_synthesized_active(
+                        hwnd,
+                        stroke,
+                        send_durations[index],
+                        send_steps[index],
+                        &btn_fg,
+                        &modifier_refs,
+                    ) {
+                        if index == 0 {
+                            return Err(error);
+                        }
+                        return Err(anyhow::anyhow!(
+                            "multi-stroke drag interrupted at stroke {} of {} after earlier strokes may have been delivered: {error}",
+                            index + 1,
+                            stroke_total,
+                        ));
+                    }
+                }
+                Ok(())
             });
-            let visual_drag = track_overlay_drag_path(
+            let visual_drag = track_overlay_drag_strokes(
                 cursor_key.clone(),
-                overlay_path.clone(),
-                duration_ms,
-                steps,
+                overlay_strokes.clone(),
+                send_visual_durations,
+                send_visual_steps,
             );
             let (send_result, ()) = tokio::join!(send_result, visual_drag);
             tokio::spawn(restore_foreground_polling_best_effort(prev_fg_addr, pid));
@@ -540,6 +767,7 @@ impl Tool for DragTool {
                         "delivery_mode": delivery_outcome,
                         "foreground_fallback": foreground_fallback,
                         "composition_xaml_drag_target": composition_xaml_drag_target,
+                        "stroke_count": stroke_count,
                         "effect": "unverifiable",
                         "from": {"x": sx_from, "y": sy_from},
                         "to": {"x": sx_to, "y": sy_to},
@@ -568,23 +796,33 @@ impl Tool for DragTool {
         // window: a caption/border drag is handled by the OS's interactive
         // move/resize modal loop, which only real pointer input can drive —
         // the posted WM_MOUSEMOVE stream is discarded and the "success" is a
-        // verified no-op. Hit-test the start point and refuse with the
+        // verified no-op. Hit-test every stroke start and refuse with the
         // structured background_unavailable error so callers escalate to
         // delivery_mode:"foreground" per the documented ladder instead of
         // trusting a drag that did nothing.
+        let stroke_starts: Vec<(i32, i32)> = screen_strokes
+            .iter()
+            .filter_map(|stroke| stroke.first().copied())
+            .collect();
         let nc_hit = tokio::task::spawn_blocking(move || {
-            crate::input::mouse::non_client_move_resize_hit(hwnd, sx_from, sy_from)
+            stroke_starts
+                .iter()
+                .enumerate()
+                .find_map(|(index, (x, y))| {
+                    crate::input::mouse::non_client_move_resize_hit(hwnd, *x, *y)
+                        .map(|region| (region, index + 1, *x, *y))
+                })
         })
         .await
         .ok()
         .flatten();
-        if let Some(region) = nc_hit {
+        if let Some((region, stroke_index, hit_x, hit_y)) = nc_hit {
             return crate::input::delivery::background_unavailable_error_with_cause(
                 hwnd,
                 EventKind::MouseMove,
                 format!(
-                    "the drag starts on the window's {region} (WM_NCHITTEST), and moving \
-                     or resizing a top-level window requires the OS interactive \
+                    "stroke {stroke_index} starts at screen ({hit_x},{hit_y}) on the window's {region} \
+                     (WM_NCHITTEST), and moving or resizing a top-level window requires the OS interactive \
                      move/resize loop, which posted mouse messages cannot drive. \
                      Re-issue the same drag with delivery_mode:\"foreground\"."
                 ),
@@ -610,21 +848,42 @@ impl Tool for DragTool {
         );
 
         let button_c = button.clone();
-        let post_path = screen_path.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            // Screen-coord, deepest-child variant: routes the gesture to the
-            // child control under the start point (e.g. a WinForms Panel),
-            // not the top-level frame that would ignore it.
-            crate::input::mouse::post_drag_path_screen(
-                hwnd,
-                &post_path,
-                duration_ms,
-                steps,
-                &button_c,
-            )
+        let post_paths = screen_strokes.clone();
+        let post_durations = stroke_durations.clone();
+        let post_steps = stroke_step_counts.clone();
+        let post_visual_durations = post_durations.clone();
+        let post_visual_steps = post_steps.clone();
+        let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            // Screen-coord, deepest-child variant: routes each gesture to the
+            // child control under its own start point, not the top-level frame
+            // that would ignore it.
+            let stroke_total = post_paths.len();
+            for (index, stroke) in post_paths.iter().enumerate() {
+                if let Err(error) = crate::input::mouse::post_drag_path_screen(
+                    hwnd,
+                    stroke,
+                    post_durations[index],
+                    post_steps[index],
+                    &button_c,
+                ) {
+                    if index == 0 {
+                        return Err(error);
+                    }
+                    return Err(anyhow::anyhow!(
+                        "multi-stroke drag interrupted at stroke {} of {} after earlier strokes may have been delivered: {error}",
+                        index + 1,
+                        stroke_total,
+                    ));
+                }
+            }
+            Ok(())
         });
-        let visual_drag =
-            track_overlay_drag_path(cursor_key.clone(), overlay_path.clone(), duration_ms, steps);
+        let visual_drag = track_overlay_drag_strokes(
+            cursor_key.clone(),
+            overlay_strokes.clone(),
+            post_visual_durations,
+            post_visual_steps,
+        );
         let (result, ()) = tokio::join!(result, visual_drag);
 
         match result {
@@ -672,6 +931,37 @@ fn visual_unknown(reason: impl Into<String>) -> Value {
 }
 
 fn visual_coordinate_points(args: &Value) -> Option<Vec<(f64, f64)>> {
+    if let Some(strokes) = args.get("strokes").and_then(Value::as_array) {
+        let mut points = Vec::new();
+        let mut complete = true;
+        for stroke in strokes {
+            let Some(items) = stroke.as_array() else {
+                complete = false;
+                break;
+            };
+            if items.len() < 2 {
+                complete = false;
+                break;
+            }
+            for point in items {
+                let Some(x) = point.get("x").and_then(Value::as_f64) else {
+                    complete = false;
+                    break;
+                };
+                let Some(y) = point.get("y").and_then(Value::as_f64) else {
+                    complete = false;
+                    break;
+                };
+                points.push((x, y));
+            }
+            if !complete {
+                break;
+            }
+        }
+        if complete && !points.is_empty() {
+            return Some(points);
+        }
+    }
     if let Some(items) = args.get("path").and_then(Value::as_array) {
         let points: Vec<(f64, f64)> = items
             .iter()
@@ -697,12 +987,7 @@ fn visual_coordinate_points(args: &Value) -> Option<Vec<(f64, f64)>> {
 /// capture region. Returning `None` intentionally means full-frame evidence:
 /// desktop scope, zoom coordinates, malformed input, or a missing scale are
 /// not reasons to discard an otherwise useful comparison.
-fn visual_diff_region(
-    state: &ToolState,
-    args: &Value,
-    pid: u32,
-    hwnd: u64,
-) -> Option<[i32; 4]> {
+fn visual_diff_region(state: &ToolState, args: &Value, pid: u32, hwnd: u64) -> Option<[i32; 4]> {
     if args.get("scope").and_then(Value::as_str) == Some("desktop")
         || args.get("from_zoom").and_then(Value::as_bool) == Some(true)
     {
@@ -710,12 +995,15 @@ fn visual_diff_region(
     }
     let points = visual_coordinate_points(args)?;
     let ratio = screenshot_scale(state, args, pid, Some(hwnd)).ok()?;
-    let scaled: Vec<(f64, f64)> = points
+    let scaled: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x * ratio, y * ratio)).collect();
+    let min_x = scaled
         .iter()
-        .map(|(x, y)| (x * ratio, y * ratio))
-        .collect();
-    let min_x = scaled.iter().map(|point| point.0).fold(f64::INFINITY, f64::min);
-    let min_y = scaled.iter().map(|point| point.1).fold(f64::INFINITY, f64::min);
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let min_y = scaled
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
     let max_x = scaled
         .iter()
         .map(|point| point.0)
@@ -724,7 +1012,10 @@ fn visual_diff_region(
         .iter()
         .map(|point| point.1)
         .fold(f64::NEG_INFINITY, f64::max);
-    if ![min_x, min_y, max_x, max_y].iter().all(|value| value.is_finite()) {
+    if ![min_x, min_y, max_x, max_y]
+        .iter()
+        .all(|value| value.is_finite())
+    {
         return None;
     }
     // Cover brush width, antialiasing, and one-pixel rounding in both the
@@ -776,9 +1067,7 @@ fn attach_visual(result: &mut ToolResult, visual: Value) {
         Some(Value::Object(map)) => {
             map.insert("visual_verification".into(), contract_visual);
         }
-        _ => {
-            result.structured_content = Some(json!({"visual_verification":contract_visual}))
-        }
+        _ => result.structured_content = Some(json!({"visual_verification":contract_visual})),
     }
     let line = match visual.get("effect").and_then(Value::as_str) {
         Some("changed") => format!(
@@ -859,43 +1148,45 @@ impl Tool for VisualObservedDragTool {
                 })
                 .await;
                 match after {
-                    Ok(Ok(after)) => match cua_driver_core::image_utils::diff_captured_images_region(
-                        &before, &after, 25, region,
-                    ) {
-                        Ok(diff) => {
-                            let bounds = format_bounds(diff.changed_bounds);
-                            let region_text = diff
-                                .region
-                                .map(|[left, top, right, bottom]| {
-                                    format!("[{left},{top},{right},{bottom}]")
+                    Ok(Ok(after)) => {
+                        match cua_driver_core::image_utils::diff_captured_images_region(
+                            &before, &after, 25, region,
+                        ) {
+                            Ok(diff) => {
+                                let bounds = format_bounds(diff.changed_bounds);
+                                let region_text = diff
+                                    .region
+                                    .map(|[left, top, right, bottom]| {
+                                        format!("[{left},{top},{right},{bottom}]")
+                                    })
+                                    .unwrap_or_else(|| "full".to_owned());
+                                json!({
+                                    "effect": if diff.changed_pixels > 0 { "changed" } else { "unchanged" },
+                                    "width": diff.width,
+                                    "height": diff.height,
+                                    "region": diff.region.map(pixel_rect_json),
+                                    "total_pixels": diff.total_pixels,
+                                    "changed_pixels": diff.changed_pixels,
+                                    "changed_fraction": diff.changed_fraction,
+                                    "max_channel_delta": diff.max_channel_delta,
+                                    "mean_channel_delta": diff.mean_channel_delta,
+                                    "changed_bounds": diff.changed_bounds.map(pixel_rect_json),
+                                    "detail": format!(
+                                        "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25",
+                                        diff.changed_pixels,
+                                        diff.total_pixels,
+                                        diff.changed_fraction * 100.0,
+                                        diff.width,
+                                        diff.height,
+                                        region_text,
+                                        bounds,
+                                    ),
+                                    "threshold": 25,
                                 })
-                                .unwrap_or_else(|| "full".to_owned());
-                            json!({
-                                "effect": if diff.changed_pixels > 0 { "changed" } else { "unchanged" },
-                                "width": diff.width,
-                                "height": diff.height,
-                                "region": diff.region.map(pixel_rect_json),
-                                "total_pixels": diff.total_pixels,
-                                "changed_pixels": diff.changed_pixels,
-                                "changed_fraction": diff.changed_fraction,
-                                "max_channel_delta": diff.max_channel_delta,
-                                "mean_channel_delta": diff.mean_channel_delta,
-                                "changed_bounds": diff.changed_bounds.map(pixel_rect_json),
-                                "detail": format!(
-                                    "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25",
-                                    diff.changed_pixels,
-                                    diff.total_pixels,
-                                    diff.changed_fraction * 100.0,
-                                    diff.width,
-                                    diff.height,
-                                    region_text,
-                                    bounds,
-                                ),
-                                "threshold": 25,
-                            })
+                            }
+                            Err(error) => visual_unknown(format!("diff_failed:{error}")),
                         }
-                        Err(error) => visual_unknown(format!("diff_failed:{error}")),
-                    },
+                    }
                     Ok(Err(error)) => visual_unknown(format!("after_capture_failed:{error}")),
                     Err(error) => visual_unknown(format!("after_capture_task_failed:{error}")),
                 }
@@ -910,7 +1201,10 @@ impl Tool for VisualObservedDragTool {
 
 #[cfg(test)]
 mod drag_modifier_tests {
-    use super::{DragTool, attach_visual, normalize_drag_args};
+    use super::{
+        allocate_stroke_budget, attach_visual, normalize_drag_args, visual_coordinate_points,
+        DragTool,
+    };
     use cua_driver_core::tool::Tool;
     use serde_json::json;
 
@@ -1016,11 +1310,18 @@ mod drag_modifier_tests {
         let structured = result.structured_content.unwrap();
         assert_eq!(structured["evidence"][0]["kind"], "screenshot_comparison");
         assert_eq!(structured["visual_verification"]["changed_pixels"], 7);
-        assert_eq!(structured["visual_verification"]["changed_bounds"], json!({"left":1,"top":2,"right":3,"bottom":4}));
-        let text = result.content.iter().find_map(|content| match content {
-            cua_driver_core::protocol::Content::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        }).unwrap();
+        assert_eq!(
+            structured["visual_verification"]["changed_bounds"],
+            json!({"left":1,"top":2,"right":3,"bottom":4})
+        );
+        let text = result
+            .content
+            .iter()
+            .find_map(|content| match content {
+                cua_driver_core::protocol::Content::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap();
         assert!(text.contains("visual_verify: changed (7 changed px"));
     }
 
@@ -1038,7 +1339,7 @@ mod drag_modifier_tests {
         assert_eq!(args["to_y"], 20.0);
         assert_eq!(
             path.expect("path preserved"),
-            vec![(10.0, 20.0), (30.0, 80.0), (90.0, 20.0)]
+            vec![vec![(10.0, 20.0), (30.0, 80.0), (90.0, 20.0)]]
         );
     }
 
@@ -1049,7 +1350,7 @@ mod drag_modifier_tests {
             "path": [{"x": 10, "y": 20}, {"x": 30, "y": 80}, {"x": 90, "y": 20}]
         }))
         .expect("matching endpoints");
-        assert_eq!(path.expect("path").len(), 3);
+        assert_eq!(path.expect("path")[0].len(), 3);
     }
 
     #[test]
@@ -1063,6 +1364,99 @@ mod drag_modifier_tests {
         assert_eq!(
             error.structured_content.expect("structured")["code"],
             "invalid_arguments"
+        );
+    }
+
+    #[test]
+    fn drag_schema_advertises_disconnected_strokes_extension() {
+        let tool = DragTool {
+            state: super::ToolState::new(None),
+        };
+        let schema = &tool.def().input_schema;
+        assert_eq!(schema["properties"]["strokes"]["type"], "array");
+        assert_eq!(schema["properties"]["strokes"]["minItems"], 1);
+        assert_eq!(schema["properties"]["strokes"]["maxItems"], 16);
+        assert!(schema["anyOf"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["required"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|key| key == "strokes"))
+            })
+        }));
+    }
+
+    #[test]
+    fn strokes_normalize_to_legacy_outer_endpoints_and_preserve_every_stroke() {
+        let (args, shape) = normalize_drag_args(json!({
+            "pid": 123,
+            "strokes": [
+                [{"x": 10, "y": 20}, {"x": 30, "y": 20}],
+                [{"x": 40, "y": 35}, {"x": 60, "y": 35}, {"x": 60, "y": 55}]
+            ]
+        }))
+        .expect("valid strokes");
+        assert_eq!(args.get("strokes"), None);
+        assert_eq!(args["from_x"], 10.0);
+        assert_eq!(args["from_y"], 20.0);
+        assert_eq!(args["to_x"], 60.0);
+        assert_eq!(args["to_y"], 55.0);
+        assert_eq!(
+            shape.expect("strokes preserved"),
+            vec![
+                vec![(10.0, 20.0), (30.0, 20.0)],
+                vec![(40.0, 35.0), (60.0, 35.0), (60.0, 55.0)],
+            ]
+        );
+    }
+
+    #[test]
+    fn strokes_reject_conflicting_or_malformed_shapes_before_input() {
+        for args in [
+            json!({
+                "strokes": [[{"x": 1, "y": 2}, {"x": 3, "y": 4}]],
+                "path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}]
+            }),
+            json!({
+                "strokes": [[{"x": 1, "y": 2}, {"x": 3, "y": 4}]],
+                "from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4
+            }),
+            json!({"strokes": []}),
+            json!({"strokes": [[{"x": 1, "y": 2}]]}),
+            json!({"strokes": [[{"x": 1, "y": 2}, {"x": 3}]]}),
+        ] {
+            let error = normalize_drag_args(args).expect_err("invalid strokes must be refused");
+            assert_eq!(error.is_error, Some(true));
+            assert_eq!(
+                error.structured_content.expect("structured")["code"],
+                "invalid_arguments"
+            );
+        }
+    }
+
+    #[test]
+    fn stroke_budget_is_distributed_by_arc_length_without_losing_duration() {
+        let strokes = vec![vec![(0, 0), (300, 0)], vec![(0, 0), (100, 0)]];
+        let durations = allocate_stroke_budget(&strokes, 400, 0);
+        assert_eq!(durations, vec![300, 100]);
+        assert_eq!(durations.iter().sum::<u64>(), 400);
+        let steps = allocate_stroke_budget(&strokes, 20, 1);
+        assert_eq!(steps.iter().sum::<u64>(), 20);
+        assert_eq!(steps[0], 15);
+        assert_eq!(steps[1], 5);
+    }
+
+    #[test]
+    fn visual_points_cover_every_disconnected_stroke() {
+        let points = visual_coordinate_points(&json!({
+            "strokes": [
+                [{"x": 1, "y": 2}, {"x": 3, "y": 4}],
+                [{"x": 50, "y": 60}, {"x": 70, "y": 80}]
+            ]
+        }))
+        .expect("valid visual points");
+        assert_eq!(
+            points,
+            vec![(1.0, 2.0), (3.0, 4.0), (50.0, 60.0), (70.0, 80.0)]
         );
     }
 
