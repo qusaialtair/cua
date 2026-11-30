@@ -350,7 +350,7 @@ impl Tool for DragTool {
                 "from_zoom":{"type":"boolean","description":"When true, coordinates are in the last zoom image for this pid."},
                 "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                 "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema(),
-                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verification` (changed pixels/bounds plus shape_match centerline coverage/unexpected-ink metrics when path/stroke geometry is available, or unknown with reason). Opt-in because it adds two window captures."}
+                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verification` (changed pixels/bounds plus shape_match centerline coverage/unexpected-ink metrics when path/stroke geometry is available, or unknown with reason). Opt-in because it adds before/after window captures and bounded adaptive recapture."}
             },"additionalProperties":false}),
             read_only: false, destructive: true, idempotent: false, open_world: true,
         })
@@ -1114,6 +1114,204 @@ fn attach_visual(result: &mut ToolResult, visual: Value) {
     }
 }
 
+fn evaluate_visual_capture(
+    before: &cua_driver_core::image_utils::CapturedImage,
+    after: &cua_driver_core::image_utils::CapturedImage,
+    region: Option<[i32; 4]>,
+    geometry: Option<&VisualDiffGeometry>,
+) -> Value {
+    match cua_driver_core::image_utils::diff_captured_images_region(before, after, 25, region) {
+        Ok(diff) => {
+            let shape_match = geometry.and_then(|geometry| {
+                cua_driver_core::image_utils::shape_match_captured_images_region(
+                    before,
+                    after,
+                    25,
+                    region,
+                    &geometry.strokes,
+                    geometry.tolerance_px,
+                )
+                .ok()
+            });
+            let bounds = format_bounds(diff.changed_bounds);
+            let region_text = diff
+                .region
+                .map(|[left, top, right, bottom]| format!("[{left},{top},{right},{bottom}]"))
+                .unwrap_or_else(|| "full".to_owned());
+            let shape_detail = shape_match
+                .as_ref()
+                .map(|shape| {
+                    format!(
+                        ", shape centerline coverage {}/{} samples ({} permille), unexpected {} pixels ({} permille), tolerance {}px",
+                        shape.covered_samples,
+                        shape.expected_samples,
+                        shape.coverage_permille,
+                        shape.unexpected_changed_pixels,
+                        shape.unexpected_permille,
+                        shape.tolerance_px,
+                    )
+                })
+                .unwrap_or_default();
+            let mut visual = json!({
+                "effect": if diff.changed_pixels > 0 { "changed" } else { "unchanged" },
+                "width": diff.width,
+                "height": diff.height,
+                "region": diff.region.map(pixel_rect_json),
+                "total_pixels": diff.total_pixels,
+                "changed_pixels": diff.changed_pixels,
+                "changed_fraction": diff.changed_fraction,
+                "max_channel_delta": diff.max_channel_delta,
+                "mean_channel_delta": diff.mean_channel_delta,
+                "changed_bounds": diff.changed_bounds.map(pixel_rect_json),
+                "detail": format!(
+                    "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25{}",
+                    diff.changed_pixels,
+                    diff.total_pixels,
+                    diff.changed_fraction * 100.0,
+                    diff.width,
+                    diff.height,
+                    region_text,
+                    bounds,
+                    shape_detail,
+                ),
+                "threshold": 25,
+            });
+            if let Some(shape) = shape_match {
+                visual.as_object_mut().expect("visual object").insert(
+                    "shape_match".into(),
+                    json!({
+                        "expected_samples": shape.expected_samples,
+                        "covered_samples": shape.covered_samples,
+                        "coverage_permille": shape.coverage_permille,
+                        "unexpected_changed_pixels": shape.unexpected_changed_pixels,
+                        "unexpected_permille": shape.unexpected_permille,
+                        "tolerance_px": shape.tolerance_px,
+                    }),
+                );
+            }
+            visual
+        }
+        Err(error) => visual_unknown(format!("diff_failed:{error}")),
+    }
+}
+
+fn visual_shape_complete(visual: &Value) -> bool {
+    visual
+        .get("shape_match")
+        .is_some_and(|shape| {
+            shape.get("coverage_permille").and_then(Value::as_u64) == Some(1000)
+                && shape.get("unexpected_changed_pixels").and_then(Value::as_u64) == Some(0)
+        })
+}
+
+fn visual_stability_key(visual: &Value) -> Option<(u64, u64, u64, Value)> {
+    let changed_pixels = visual.get("changed_pixels").and_then(Value::as_u64)?;
+    let max_channel_delta = visual.get("max_channel_delta").and_then(Value::as_u64)?;
+    let mean_channel_delta = visual
+        .get("mean_channel_delta")
+        .and_then(Value::as_f64)?
+        .to_bits();
+    let bounds = visual
+        .get("changed_bounds")
+        .cloned()
+        .unwrap_or(Value::Null);
+    Some((changed_pixels, max_channel_delta, mean_channel_delta, bounds))
+}
+
+async fn capture_visual_image(
+    hwnd: u64,
+) -> Result<cua_driver_core::image_utils::CapturedImage, String> {
+    match tokio::task::spawn_blocking(move || {
+        crate::capture::screenshot_window_captured_image(hwnd)
+    })
+    .await
+    {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Best-effort bounded wait until the target process has drained its input
+/// queue. `SendInput` is asynchronous with respect to the receiving message
+/// loop: the final stroke pixels can be visible before the target has finished
+/// handling button-up. Waiting for input idle is condition-based rather than a
+/// blind settle; timeout still falls through to adaptive visual polling.
+async fn wait_for_visual_target_input_idle(pid: u32, timeout_ms: u32) {
+    let _ = tokio::task::spawn_blocking(move || unsafe {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForInputIdle,
+        };
+        if let Ok(handle) = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) {
+            if !handle.is_invalid() {
+                let _ = WaitForInputIdle(handle, timeout_ms);
+            }
+            let _ = CloseHandle(handle);
+        }
+    })
+    .await;
+}
+
+/// Capture the post-action frame without a fixed blind settle delay. A perfect
+/// shape match can return after the first capture. Otherwise poll for a stable
+/// positive diff, bounded by the same 250 ms worst case as the previous fixed
+/// sleep. Unchanged evidence never exits early: a slow target may not have
+/// processed the input yet, so no-op evidence keeps the full bound.
+async fn adaptive_visual_verification(
+    hwnd: u64,
+    before: &cua_driver_core::image_utils::CapturedImage,
+    region: Option<[i32; 4]>,
+    geometry: Option<&VisualDiffGeometry>,
+) -> Value {
+    const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+    let started = tokio::time::Instant::now();
+    let mut last_visual: Option<Value> = None;
+    let mut last_key: Option<(u64, u64, u64, Value)> = None;
+    let mut last_capture_error: Option<String> = None;
+
+    loop {
+        match capture_visual_image(hwnd).await {
+            Ok(after) => {
+                let visual = evaluate_visual_capture(before, &after, region, geometry);
+                let key = visual_stability_key(&visual);
+                let positive_changed = visual
+                    .get("changed_pixels")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0;
+                let stable_positive = positive_changed && key.is_some() && key == last_key;
+                if visual_shape_complete(&visual) || stable_positive {
+                    return visual;
+                }
+                last_key = key;
+                last_visual = Some(visual);
+            }
+            Err(error) => {
+                last_capture_error = Some(error);
+            }
+        }
+
+        if started.elapsed() >= SETTLE_BUDGET {
+            break;
+        }
+        tokio::time::sleep(POLL_INTERVAL.min(SETTLE_BUDGET - started.elapsed())).await;
+    }
+
+    if let Some(visual) = last_visual {
+        visual
+    } else if let Some(error) = last_capture_error {
+        visual_unknown(format!("after_capture_failed:{error}"))
+    } else {
+        visual_unknown("after_capture_unavailable")
+    }
+}
+
 #[async_trait]
 impl Tool for VisualObservedDragTool {
     fn def(&self) -> &ToolDef {
@@ -1129,6 +1327,10 @@ impl Tool for VisualObservedDragTool {
         } else {
             args.get("window_id").and_then(Value::as_u64)
         };
+        let target_pid = args
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok());
         let geometry = target.and_then(|hwnd| {
             let pid = args
                 .get("pid")
@@ -1153,96 +1355,12 @@ impl Tool for VisualObservedDragTool {
         if result.is_error == Some(true) {
             return result;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if let Some(pid) = target_pid {
+            wait_for_visual_target_input_idle(pid, 150).await;
+        }
         let visual = match (target, before) {
             (Some(hwnd), Ok(before)) => {
-                let after = tokio::task::spawn_blocking(move || {
-                    crate::capture::screenshot_window_captured_image(hwnd)
-                })
-                .await;
-                match after {
-                    Ok(Ok(after)) => {
-                        match cua_driver_core::image_utils::diff_captured_images_region(
-                            &before, &after, 25, region,
-                        ) {
-                            Ok(diff) => {
-                                let shape_match = geometry.as_ref().and_then(|geometry| {
-                                    cua_driver_core::image_utils::shape_match_captured_images_region(
-                                        &before,
-                                        &after,
-                                        25,
-                                        region,
-                                        &geometry.strokes,
-                                        geometry.tolerance_px,
-                                    )
-                                    .ok()
-                                });
-                                let bounds = format_bounds(diff.changed_bounds);
-                                let region_text = diff
-                                    .region
-                                    .map(|[left, top, right, bottom]| {
-                                        format!("[{left},{top},{right},{bottom}]")
-                                    })
-                                    .unwrap_or_else(|| "full".to_owned());
-                                let shape_detail = shape_match
-                                    .as_ref()
-                                    .map(|shape| {
-                                        format!(
-                                            ", shape centerline coverage {}/{} samples ({} permille), unexpected {} pixels ({} permille), tolerance {}px",
-                                            shape.covered_samples,
-                                            shape.expected_samples,
-                                            shape.coverage_permille,
-                                            shape.unexpected_changed_pixels,
-                                            shape.unexpected_permille,
-                                            shape.tolerance_px,
-                                        )
-                                    })
-                                    .unwrap_or_default();
-                                let mut visual = json!({
-                                    "effect": if diff.changed_pixels > 0 { "changed" } else { "unchanged" },
-                                    "width": diff.width,
-                                    "height": diff.height,
-                                    "region": diff.region.map(pixel_rect_json),
-                                    "total_pixels": diff.total_pixels,
-                                    "changed_pixels": diff.changed_pixels,
-                                    "changed_fraction": diff.changed_fraction,
-                                    "max_channel_delta": diff.max_channel_delta,
-                                    "mean_channel_delta": diff.mean_channel_delta,
-                                    "changed_bounds": diff.changed_bounds.map(pixel_rect_json),
-                                    "detail": format!(
-                                        "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25{}",
-                                        diff.changed_pixels,
-                                        diff.total_pixels,
-                                        diff.changed_fraction * 100.0,
-                                        diff.width,
-                                        diff.height,
-                                        region_text,
-                                        bounds,
-                                        shape_detail,
-                                    ),
-                                    "threshold": 25,
-                                });
-                                if let Some(shape) = shape_match {
-                                    visual.as_object_mut().expect("visual object").insert(
-                                        "shape_match".into(),
-                                        json!({
-                                            "expected_samples": shape.expected_samples,
-                                            "covered_samples": shape.covered_samples,
-                                            "coverage_permille": shape.coverage_permille,
-                                            "unexpected_changed_pixels": shape.unexpected_changed_pixels,
-                                            "unexpected_permille": shape.unexpected_permille,
-                                            "tolerance_px": shape.tolerance_px,
-                                        }),
-                                    );
-                                }
-                                visual
-                            }
-                            Err(error) => visual_unknown(format!("diff_failed:{error}")),
-                        }
-                    }
-                    Ok(Err(error)) => visual_unknown(format!("after_capture_failed:{error}")),
-                    Err(error) => visual_unknown(format!("after_capture_task_failed:{error}")),
-                }
+                adaptive_visual_verification(hwnd, &before, region, geometry.as_ref()).await
             }
             (_, Err(reason)) => visual_unknown(format!("before_capture_failed:{reason}")),
             (None, _) => visual_unknown("window_target_required"),
@@ -1256,10 +1374,38 @@ impl Tool for VisualObservedDragTool {
 mod drag_modifier_tests {
     use super::{
         allocate_stroke_budget, attach_visual, normalize_drag_args, visual_coordinate_points,
-        DragTool,
+        visual_shape_complete, visual_stability_key, DragTool,
     };
     use cua_driver_core::tool::Tool;
     use serde_json::json;
+
+    #[test]
+    fn adaptive_visual_completion_requires_a_perfect_shape_match() {
+        let perfect = json!({"shape_match":{"coverage_permille":1000,"unexpected_permille":0,"unexpected_changed_pixels":0}});
+        let imperfect = json!({"shape_match":{"coverage_permille":999,"unexpected_permille":0,"unexpected_changed_pixels":0}});
+        let unexpected = json!({"shape_match":{"coverage_permille":1000,"unexpected_permille":1,"unexpected_changed_pixels":1}});
+        let rounded_unexpected = json!({"shape_match":{"coverage_permille":1000,"unexpected_permille":0,"unexpected_changed_pixels":1}});
+        assert!(visual_shape_complete(&perfect));
+        assert!(!visual_shape_complete(&imperfect));
+        assert!(!visual_shape_complete(&unexpected));
+        assert!(!visual_shape_complete(&rounded_unexpected));
+        assert!(!visual_shape_complete(&json!({"effect":"changed"})));
+    }
+
+    #[test]
+    fn visual_stability_key_tracks_the_exact_diff_metrics() {
+        let visual = json!({
+            "changed_pixels": 7,
+            "max_channel_delta": 90,
+            "mean_channel_delta": 12.5,
+            "changed_bounds": {"left":1,"top":2,"right":3,"bottom":4}
+        });
+        assert_eq!(visual_stability_key(&visual), visual_stability_key(&visual));
+        let mut changed = visual.clone();
+        changed["mean_channel_delta"] = json!(12.5001);
+        assert_ne!(visual_stability_key(&visual), visual_stability_key(&changed));
+        assert_eq!(visual_stability_key(&json!({"effect":"unknown"})), None);
+    }
 
     // A background drag posts mouse messages or injects pen input, neither of
     // which carries live modifier-key state. The refusal comes before any window
