@@ -45,6 +45,31 @@ fn outer_frame_for_visible_request(
     ))
 }
 
+fn visible_frame_matches(
+    requested: (i32, i32, i32, i32),
+    observed: (i32, i32, i32, i32),
+) -> bool {
+    // `verify_state` and the rest of the driver's window-bounds contract use
+    // a one-device-pixel tolerance. DWM visible-frame readback can differ by
+    // that much from the integer `SetWindowPos` rectangle even when the
+    // mutation landed, so exact integer equality would contradict the
+    // coordinate semantics exposed by `list_windows`.
+    [
+        requested.0,
+        requested.1,
+        requested.2,
+        requested.3,
+    ]
+    .iter()
+    .zip([
+        observed.0,
+        observed.1,
+        observed.2,
+        observed.3,
+    ])
+    .all(|(requested, observed)| i64::from(*requested).abs_diff(i64::from(observed)) <= 1)
+}
+
 pub struct SetWindowFrameTool;
 
 static SET_WINDOW_FRAME_DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
@@ -195,7 +220,7 @@ impl Tool for SetWindowFrameTool {
             for _ in 0..6 {
                 if let Ok((_, visible)) = read_frames(hwnd) {
                     observed = Some(visible);
-                    if observed == Some(requested) {
+                    if visible_frame_matches(requested, visible) {
                         break;
                     }
                 }
@@ -221,7 +246,7 @@ impl Tool for SetWindowFrameTool {
                 ));
             }
         };
-        let confirmed = observed == Some(requested);
+        let confirmed = observed.is_some_and(|observed| visible_frame_matches(requested, observed));
         let effect = effect_from_value_readback(confirmed, changed, observed.is_some());
         let mut record = ActionExecutionRecord::builder(
             effect,
@@ -236,9 +261,9 @@ impl Tool for SetWindowFrameTool {
             record = record.evidence(ActionEvidence {
                 kind: EvidenceKind::ValueReadback,
                 detail: if confirmed {
-                    "DWM visible-frame bounds matched the requested frame".into()
+                    "DWM visible-frame bounds matched the requested frame within one device pixel".into()
                 } else {
-                    "DWM visible-frame bounds did not match the requested frame".into()
+                    "DWM visible-frame bounds did not match the requested frame within one device pixel".into()
                 },
             });
         }
@@ -255,7 +280,15 @@ impl Tool for SetWindowFrameTool {
 
 #[cfg(test)]
 mod set_window_frame_geometry_tests {
-    use super::outer_frame_for_visible_request;
+    use super::{outer_frame_for_visible_request, visible_frame_matches};
+
+    #[test]
+    fn visible_frame_match_uses_the_shared_one_pixel_bounds_tolerance() {
+        assert!(visible_frame_matches((10, 20, 300, 400), (10, 21, 300, 400)));
+        assert!(visible_frame_matches((10, 20, 300, 400), (9, 19, 301, 399)));
+        assert!(!visible_frame_matches((10, 20, 300, 400), (10, 22, 300, 400)));
+        assert!(!visible_frame_matches((10, 20, 300, 400), (10, 20, 302, 400)));
+    }
 
     #[test]
     fn compensates_for_invisible_resize_borders() {
