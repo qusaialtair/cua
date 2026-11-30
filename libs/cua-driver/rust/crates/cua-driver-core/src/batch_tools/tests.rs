@@ -266,6 +266,15 @@ async fn runs_steps_in_order_and_reports_each() {
         .map(|step| step["tool"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(tools, ["set_value", "type_text", "press_key"]);
+    let classes: Vec<_> = structured["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["action_class"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(classes, ["access", "input", "input"]);
+    assert_eq!(structured["action_class"], "batch");
+    assert_eq!(structured["action_classes"], json!(["access", "input"]));
     assert_eq!(structured.get("observation"), None);
     assert_eq!(harness.hits("get_window_state"), 0, "no observe, no read");
 }
@@ -701,6 +710,9 @@ async fn a_trailing_read_becomes_the_observation_and_a_middle_one_points_to_obse
     assert_ne!(skipped.is_error, Some(true), "{}", text(&skipped));
     let message = text(&skipped);
     assert!(message.contains("2. get_window_state skipped"), "{message}");
+    let skipped_structured = skipped.structured_content.as_ref().unwrap();
+    assert_eq!(skipped_structured["steps"][1]["action_class"], "observe");
+    assert_eq!(skipped_structured["action_class"], "batch");
     assert_eq!(harness.hits("click"), 4);
     assert_eq!(harness.hits("get_window_state"), 2, "only the end read ran");
     assert_eq!(harness.last("get_window_state")["max_elements"], 90);
@@ -921,4 +933,30 @@ async fn args_mixed_with_a_stray_field_is_still_refused() {
         text(&result)
     );
     assert_eq!(harness.hits("press_key"), 0);
+}
+
+#[test]
+fn action_classes_refine_from_the_public_route_without_changing_the_taxonomy() {
+    use super::{action_class_for_tool, fallback_action_class};
+
+    assert_eq!(fallback_action_class("get_window_state"), "observe");
+    assert_eq!(fallback_action_class("set_value"), "access");
+    assert_eq!(fallback_action_class("type_text"), "input");
+    assert_eq!(fallback_action_class("invoke_menu"), "app");
+    assert_eq!(
+        action_class_for_tool("click", Some(&json!({"route": "accessibility"}))),
+        "access"
+    );
+    assert_eq!(
+        action_class_for_tool("click", Some(&json!({"route": "dom"}))),
+        "access"
+    );
+    assert_eq!(
+        action_class_for_tool("click", Some(&json!({"route": "synthetic_events"}))),
+        "input"
+    );
+    assert_eq!(
+        action_class_for_tool("set_window_frame", Some(&json!({"route": "system_api"}))),
+        "app"
+    );
 }

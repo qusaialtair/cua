@@ -34,6 +34,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     batch_tools::{
+        action_class_for_tool,
         locate::{self, Check, ElementSpec, Locator, WindowSpec},
         BATCHABLE_TOOLS,
     },
@@ -324,6 +325,7 @@ struct CallRecord {
     ok: bool,
     elapsed: Duration,
     detail: String,
+    action_class: &'static str,
 }
 
 async fn run(registry: &ToolRegistry, request: Request) -> ToolResult {
@@ -365,6 +367,10 @@ async fn run(registry: &ToolRegistry, request: Request) -> ToolResult {
                     Err(_) => Err(HostError::new("the script's wall-time limit was reached", "timeout")),
                 };
                 if call.number > 0 {
+                    let action_class = match &result {
+                        Ok(value) => action_class_for_tool(&call.op, Some(value)),
+                        Err(_) => action_class_for_tool(&call.op, None),
+                    };
                     log.push(CallRecord {
                         number: call.number,
                         op: call.op.clone(),
@@ -375,6 +381,7 @@ async fn run(registry: &ToolRegistry, request: Request) -> ToolResult {
                             Ok(value) => summarize(value),
                             Err(error) => error.message.clone(),
                         },
+                        action_class,
                     });
                 }
                 let _ = call.reply.send(result);
@@ -773,6 +780,7 @@ fn render(
                 "ok": record.ok,
                 "ms": record.elapsed.as_millis() as u64,
                 "detail": record.detail,
+                "action_class": record.action_class,
             })
         })
         .collect();
@@ -785,6 +793,20 @@ fn render(
         "console_truncated": outcome.console_truncated,
         "calls": calls_json,
     });
+    let mut classes: Vec<&str> = Vec::new();
+    for record in &log {
+        if !classes.contains(&record.action_class) {
+            classes.push(record.action_class);
+        }
+    }
+    structured["action_class"] = json!(if !classes.is_empty()
+        && classes.iter().all(|class| *class == "observe")
+    {
+        "observe"
+    } else {
+        "batch"
+    });
+    structured["action_classes"] = json!(classes);
     let is_error = match &outcome.result {
         Ok(value) => {
             structured["ok"] = json!(true);

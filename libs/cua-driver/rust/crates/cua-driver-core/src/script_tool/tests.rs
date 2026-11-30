@@ -177,6 +177,23 @@ return {value: field.value, platform: cua.computer.target};"#,
             .any(|entry| entry["op"] == "click" && entry["line"] == 4),
         "{log:?}"
     );
+    assert_eq!(
+        log.iter()
+            .map(|entry| (
+                entry["op"].as_str().unwrap(),
+                entry["action_class"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("get_app", "observe"),
+            ("set_value", "access"),
+            ("click", "input"),
+            ("find", "observe"),
+            ("wait_for", "observe"),
+        ]
+    );
+    assert_eq!(out["action_class"], "batch");
+    assert_eq!(out["action_classes"], json!(["observe", "access", "input"]));
     assert!(
         text(&result).contains("3. line 4 click ok"),
         "{}",

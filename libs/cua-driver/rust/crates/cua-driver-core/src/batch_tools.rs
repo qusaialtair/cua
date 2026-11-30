@@ -387,6 +387,73 @@ impl PlanError {
     }
 }
 
+/// Claude-style coarse action classes used by batch reports. They classify
+/// risk and verification cost without exposing internal transport details.
+pub(crate) fn fallback_action_class(tool: &str) -> &'static str {
+    match tool {
+        "get_window_state"
+        | "get_desktop_state"
+        | "get_accessibility_tree"
+        | "get_browser_state"
+        | "list_windows"
+        | "list_apps"
+        | "verify_state"
+        | "zoom"
+        | "wait_for"
+        | "expect"
+        | "find"
+        | "get_app"
+        | "sleep" => "observe",
+        "run_steps" | "run_script" => "batch",
+        "invoke_menu" | "launch_app" | "activate_app" | "bring_to_front" | "set_window_frame" => {
+            "app"
+        }
+        tool if tool.contains("clipboard") => "clipboard",
+        // Value and accessibility-pattern actions are semantic app access
+        // rather than raw input. Other action tools start as input and are
+        // refined from the result's public route when one is available.
+        "set_value" => "access",
+        _ => "input",
+    }
+}
+
+/// Refine a tool's fallback class from the closed public action result.
+pub(crate) fn action_class_for_tool(tool: &str, structured: Option<&Value>) -> &'static str {
+    match structured
+        .and_then(|value| value.get("route"))
+        .and_then(Value::as_str)
+    {
+        // DOM and accessibility act through the app's own structure rather
+        // than raw pointer/keyboard events, so both are semantic access for
+        // risk accounting.
+        Some("accessibility" | "dom") => "access",
+        Some("system_api") => "app",
+        Some("synthetic_events" | "global_input" | "trusted_input") => "input",
+        _ => fallback_action_class(tool),
+    }
+}
+
+fn observe_action_class() -> &'static str {
+    "observe"
+}
+
+fn batch_action_classification(reports: &[Value]) -> (&'static str, Vec<&str>) {
+    let mut classes: Vec<&str> = Vec::new();
+    for report in reports {
+        if let Some(class) = report.get("action_class").and_then(Value::as_str) {
+            if !classes.contains(&class) {
+                classes.push(class);
+            }
+        }
+    }
+    let reduced = if !classes.is_empty() && classes.iter().all(|class| *class == "observe") {
+        "observe"
+    } else {
+        "batch"
+    };
+    (reduced, classes)
+}
+
 /// How one step ended.
 struct StepOutcome {
     report: Value,
@@ -713,12 +780,15 @@ impl Plan {
         }
 
         let executed = reports.len();
+        let (action_class, action_classes) = batch_action_classification(&reports);
         let mut structured = json!({
             "ok": failed_step.is_none(),
             "total": total,
             "executed": executed,
             "failed_step": failed_step,
             "steps": reports,
+            "action_class": action_class,
+            "action_classes": action_classes,
         });
         let header = match failed_step {
             None => format!("run_steps: {total}/{total} steps ok"),
@@ -844,7 +914,12 @@ async fn run_step(
 ) -> StepOutcome {
     let label = step.label();
     let step_has_no_action = step.action.is_none();
-    let mut report = json!({ "index": index, "tool": label });
+    let initial_class = step
+        .action
+        .as_ref()
+        .map(|action| fallback_action_class(action.tool))
+        .unwrap_or_else(observe_action_class);
+    let mut report = json!({ "index": index, "tool": label, "action_class": initial_class });
     let mut notes: Vec<String> = Vec::new();
 
     if step.skipped_read.is_some() {
@@ -1027,6 +1102,14 @@ async fn run_step(
                  activated and the pointer may move).",
                 index + 1
             ));
+        }
+        if let Some(structured) = result.structured_content.as_ref() {
+            report["action_class"] = json!(action_class_for_tool(attempt_tool, Some(structured)));
+            for key in ["effect", "route", "delivery"] {
+                if let Some(value) = structured.get(key) {
+                    report[key] = value.clone();
+                }
+            }
         }
         let ok = result.is_error != Some(true);
         let mut message = bounded_message(&result);
