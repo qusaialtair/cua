@@ -1013,6 +1013,13 @@ pub fn send_drag_path_synthesized_active(
 /// short poll covers targets whose activation is still settling.
 const DRAG_START_HIT_TEST_TIMEOUT: Duration = Duration::from_millis(150);
 
+/// The post-release settle exists only to keep held modifiers visible while a
+/// target handles the button release. With no modifiers there is no key state
+/// to protect, so the settle would be pure per-stroke latency.
+fn drag_release_settle_ms(modifier_release_count: usize) -> u64 {
+    if modifier_release_count == 0 { 0 } else { 40 }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn send_drag_synthesized_impl(
     target: u64,
@@ -1274,11 +1281,16 @@ fn send_drag_synthesized_impl(
         let released = SendInput(&release, std::mem::size_of::<INPUT>() as i32) == 1
             || SendInput(&release, std::mem::size_of::<INPUT>() as i32) == 1;
 
-        // Brief settle, so a target that samples live key state while handling
-        // the button release still sees the modifiers held. Then release them
-        // and restore z-order (demote target, restack user's window — no
-        // activation) and the cursor.
-        sleep(Duration::from_millis(40));
+        // Brief settle only when modifiers are held, so a target that samples
+        // live key state while handling the button release still sees them.
+        // Without modifiers this was pure per-stroke latency: the release is
+        // already ordered ahead of any later cursor restoration in the system
+        // input queue. Multi-stroke drawings otherwise paid 40ms at every pen
+        // lift even though there was no key state left to protect.
+        let release_settle_ms = drag_release_settle_ms(mod_ups.len());
+        if release_settle_ms > 0 {
+            sleep(Duration::from_millis(release_settle_ms));
+        }
         let modifiers_released = release_modifiers();
         restore(released);
         drop(noactivate);
@@ -1495,6 +1507,15 @@ mod cursor_restore_tests {
 }
 
 #[cfg(test)]
+mod drag_timing_tests {
+    #[test]
+    fn drag_release_settle_is_only_for_modifier_key_state() {
+        assert_eq!(super::drag_release_settle_ms(0), 0);
+        assert_eq!(super::drag_release_settle_ms(1), 40);
+        assert_eq!(super::drag_release_settle_ms(4), 40);
+    }
+}
+
 mod wheel_tests {
     use super::{post_click_on, posted_press_message, wheel_mouse_data};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
