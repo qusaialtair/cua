@@ -189,8 +189,10 @@ impl Tool for RunScriptTool {
                 through the same session, permission and approval checks as a direct call.\n\n\
                 Limits: `timeout_ms` wall time (default 30000, max 120000), `max_calls` driver \
                 calls (default 100, max 500), 32 MiB heap. Returns the return value, console \
-                output, and a per-call log; an error names the script line, the call and the \
-                reason.\n\n\
+                output, and a per-call log; each logged call carries a coarse action_class \
+                (observe, access, input, clipboard, app, or batch), and the batch-level \
+                action_classes field summarizes the distinct classes. An error names the script \
+                line, the call and the reason.\n\n\
                 Example:\n\
                 const app = await cua.getApp(\"Calculator\");\n\
                 for (const key of [\"7\", \"multiply\", \"6\", \"equals\"]) await app.click({role: \"button\", name: key});\n\

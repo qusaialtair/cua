@@ -210,7 +210,7 @@ impl Tool for RunStepsTool {
                 tree, static text included; `gone:true` waits for it to disappear. Checks poll \
                 until they hold or time out (wait_for 5 s, expect 2 s, max 10 s), and a check \
                 that does not hold fails the step with what was found instead. The report says \
-                which step failed, in which phase (wait_for, find, action, expect) and why. \
+                which step failed, in which phase (wait_for, find, action, expect) and why. Each step also carries a coarse machine-readable action_class (observe, access, input, clipboard, app, or batch), refined from the public action route when available; batch-level action_classes summarizes the distinct classes. \
                 Whole batch: at most 60 s.\n\n\
                 Example (fill a form, submit, confirm the dialog, check the result):\n\
                 {\"steps\":[\
