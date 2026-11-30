@@ -16,10 +16,10 @@ use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Diagnostics::Debug::{self, GetThreadContext, CONTEXT};
 use windows::Win32::System::Threading;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChildWindowFromPointEx, GetAncestor, GetClassLongPtrW, GetCursorPos, GetForegroundWindow,
@@ -36,6 +36,14 @@ const MK_MBUTTON: u32 = 0x0010;
 const MK_RBUTTON: u32 = 0x0002;
 
 const CLICK_DELAY_MS: u64 = 35;
+
+/// Whether the physical Escape key is currently down. Foreground drags poll
+/// this as an operator emergency stop, matching the safety interlock used by
+/// mature desktop-automation clients: once Escape is held, the stroke stops
+/// at the next move boundary and the button is released immediately.
+fn physical_escape_is_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 }
+}
 
 #[repr(C, align(16))]
 struct AlignedContext(CONTEXT);
@@ -964,6 +972,15 @@ fn send_drag_synthesized_impl(
     if let Some(msg) = crate::input::post_message_blocked_by_uipi(target.0 as u64) {
         bail!(msg);
     }
+    if let Some(msg) = crate::input::input_desktop_unavailable_message() {
+        bail!(msg);
+    }
+    if physical_escape_is_down() {
+        bail!(
+            "input_interrupted: the physical Escape key is held; no drag input was sent. \
+             Release Escape and retry if this was not an intentional stop."
+        );
+    }
 
     let (down_flag, up_flag) = match button {
         "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -1122,7 +1139,15 @@ fn send_drag_synthesized_impl(
             sleep(Duration::from_millis(5));
         }
 
-        // 1. Move + press at the start of the drag.
+        // 1. Move + press at the start of the drag. Check the operator stop
+        // immediately before the button goes down as well as before the batch:
+        // activation and hit-testing can take long enough for Escape to be pressed.
+        if physical_escape_is_down() {
+            let _ = release_modifiers();
+            restore(true);
+            drop(noactivate);
+            bail!("input_interrupted: the physical Escape key is held; no drag input was sent");
+        }
         let (nfx, nfy) = norm(sx_from, sy_from);
         let _ = SetCursorPos(sx_from, sy_from);
         let prelude = [
@@ -1146,8 +1171,13 @@ fn send_drag_synthesized_impl(
         //    same path — WPF's drag-handler watches GetKeyState during each
         //    move event.
         let mut moves_ok = true;
+        let mut escape_interrupted = false;
         let mut cursor_at = (sx_from, sy_from);
         for i in 1..=steps {
+            if physical_escape_is_down() {
+                escape_interrupted = true;
+                break;
+            }
             let t = i as f64 / steps as f64;
             let x = sx_from + ((sx_to - sx_from) as f64 * t).round() as i32;
             let y = sy_from + ((sy_to - sy_from) as f64 * t).round() as i32;
@@ -1162,12 +1192,23 @@ fn send_drag_synthesized_impl(
             if step_delay_ms > 0 {
                 sleep(Duration::from_millis(step_delay_ms));
             }
+            if physical_escape_is_down() {
+                escape_interrupted = true;
+                break;
+            }
         }
 
         // 3. Release at the end. The button is held at this point, so always
         //    attempt the release. A second attempt is a best-effort recovery;
-        //    when it lands, the drag completed normally.
-        let (ntx, nty) = norm(sx_to, sy_to);
+        //    when it lands, the drag completed normally. An Escape-interrupted
+        //    stroke releases where the operator stopped it instead of jumping
+        //    the held pointer to the originally requested endpoint.
+        let (release_x, release_y) = if escape_interrupted {
+            cursor_at
+        } else {
+            (sx_to, sy_to)
+        };
+        let (ntx, nty) = norm(release_x, release_y);
         let release = [make_input(ntx, nty, up_flag)];
         let released = SendInput(&release, std::mem::size_of::<INPUT>() as i32) == 1
             || SendInput(&release, std::mem::size_of::<INPUT>() as i32) == 1;
@@ -1192,6 +1233,12 @@ fn send_drag_synthesized_impl(
             bail!(
                 "SendInput did not insert the drag's modifier key releases after a retry; \
                  modifier keys may still be held."
+            );
+        }
+        if escape_interrupted {
+            bail!(
+                "input_interrupted: physical Escape stopped the drag; the button and modifiers \
+                 were released at the interruption point."
             );
         }
         if !moves_ok {

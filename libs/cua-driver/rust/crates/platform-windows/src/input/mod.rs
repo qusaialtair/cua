@@ -44,6 +44,22 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
+/// A concise refusal reason when the session is on the lock screen, a UAC
+/// secure desktop, or a disconnected remote session. Foreground `SendInput`
+/// must check this before the first event: Windows can accept none or only a
+/// prefix of the input batch there, and continuing would make the delivered
+/// effect impossible to reason about.
+#[cfg(target_os = "windows")]
+pub fn input_desktop_unavailable_message() -> Option<String> {
+    crate::diagnostics::desktop_unavailable()
+        .map(|reason| format!("input_desktop_unavailable: {}", reason.message()))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn input_desktop_unavailable_message() -> Option<String> {
+    None
+}
+
 /// Windows mandatory integrity-level RIDs. Higher = more privileged. See
 /// https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control
 #[allow(dead_code)]

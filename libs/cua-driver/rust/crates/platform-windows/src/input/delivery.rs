@@ -295,6 +295,60 @@ pub fn is_winui3_target_window(hwnd: u64) -> bool {
     read_class_name(hwnd) == "WinUIDesktopWin32WindowClass"
 }
 
+fn is_composition_input_island_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Microsoft.UI.Content.DesktopChildSiteBridge" | "InputSiteWindowClass"
+    )
+}
+
+/// Detect a composition-hosted XAML input island below `hwnd`.
+///
+/// Some modern apps do not use the `WinUIDesktopWin32WindowClass` top-level
+/// frame name even though their visual tree is hosted by the same Windows App
+/// SDK composition stack. Windows 11 Paint, for example, uses an `MSPaintApp`
+/// top-level class with a `Microsoft.UI.Content.DesktopChildSiteBridge` child
+/// and a hidden `InputSiteWindowClass` input window. Pointer input in that
+/// content island is read from the system input queue; posted `WM_*BUTTON` /
+/// `WM_MOUSEMOVE` sequences can return success while the canvas never observes
+/// a stroke. This detector is deliberately structural rather than a list of
+/// product-specific top-level class names.
+pub fn has_composition_input_island(hwnd: u64) -> bool {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{FALSE, HWND, LPARAM, TRUE};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+
+    if hwnd == 0 {
+        return false;
+    }
+    struct Scan {
+        found: bool,
+    }
+    unsafe extern "system" fn child_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        let scan = &mut *(lparam.0 as *mut Scan);
+        let mut buf = [0u16; 128];
+        let n = GetClassNameW(child, &mut buf);
+        if n > 0 {
+            let class = String::from_utf16_lossy(&buf[..n as usize]);
+            if is_composition_input_island_class(&class) {
+                scan.found = true;
+                return FALSE;
+            }
+        }
+        TRUE
+    }
+
+    let mut scan = Scan { found: false };
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(HWND(hwnd as *mut _)),
+            Some(child_cb),
+            LPARAM(&mut scan as *mut Scan as isize),
+        );
+    }
+    scan.found
+}
+
 /// Detect GTK/GDK top-level windows.
 ///
 /// GTK 3 on Windows uses class `gdkWindowToplevel`; GTK 4 uses
@@ -428,6 +482,18 @@ fn refusal_with_cause(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_composition_input_island_class_names_exactly() {
+        assert!(is_composition_input_island_class(
+            "Microsoft.UI.Content.DesktopChildSiteBridge"
+        ));
+        assert!(is_composition_input_island_class("InputSiteWindowClass"));
+        assert!(!is_composition_input_island_class("MSPaintApp"));
+        assert!(!is_composition_input_island_class(
+            "WinUIDesktopWin32WindowClass"
+        ));
+    }
 
     #[test]
     fn detects_tk_toplevel_classes_without_matching_unrelated_windows() {

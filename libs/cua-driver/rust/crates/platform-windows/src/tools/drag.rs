@@ -67,7 +67,9 @@ impl Tool for DragTool {
                           input — so they return background_unavailable; re-issue those with delivery_mode:\"foreground\". \
                           `modifier` holds keys from press to release in delivery_mode:\"foreground\" and scope:\"desktop\" via \
                           SendInput. Background drags with modifiers return background_unavailable because posted messages and \
-                          pen injection cannot carry live modifier-key state.".into(),
+                          pen injection cannot carry live modifier-key state. When delivery_mode is omitted, \
+                          allow_foreground_fallback:true permits this one call to use the foreground SendInput rung after \
+                          the driver determines that no background route can deliver the stroke.".into(),
             input_schema: json!({"type":"object","required":["from_x","from_y","to_x","to_y"],"properties":{
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "scope":{"type":"string","enum":["window","desktop"],"description":"Use desktop with no pid/window_id for screen-absolute coordinates."},
@@ -82,7 +84,8 @@ impl Tool for DragTool {
                 "modifier": cua_driver_core::tool_schema::modifier_schema(),
                 "button": cua_driver_core::tool_schema::button_schema(),
                 "from_zoom":{"type":"boolean","description":"When true, coordinates are in the last zoom image for this pid."},
-                "delivery_mode": crate::input::delivery::delivery_mode_schema()
+                "delivery_mode": crate::input::delivery::delivery_mode_schema(),
+                "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema()
             },"additionalProperties":false}),
             read_only: false, destructive: true, idempotent: false, open_world: true,
         })
@@ -153,20 +156,33 @@ impl Tool for DragTool {
         };
         let pid = raw_pid as u32;
         let delivery = DeliveryMode::from_args(&args);
+        let allow_foreground_fallback =
+            match crate::input::delivery::allow_foreground_fallback_opt_in(&args, delivery) {
+                Ok(allow) => allow,
+                Err(error) => return error,
+            };
         let modifiers: Vec<String> = args.str_array("modifier");
+        let mut foreground_fallback = false;
         if !modifiers.is_empty() && delivery != DeliveryMode::Foreground {
-            return ToolResult::error(
-                "drag modifiers require delivery_mode:\"foreground\" on Windows; posted \
-                 messages and pen injection cannot carry live modifier-key state",
-            )
-            .with_structured(json!({
-                "code": "background_unavailable",
-                "effect": "refused",
-                "escalation": {
-                    "recommended": "foreground",
-                    "reason": "Windows modifier drags require SendInput so the target observes live modifier state"
-                }
-            }));
+            if allow_foreground_fallback {
+                // Posted messages and pen injection cannot carry live key state, so the
+                // background chain is exhausted before input starts. The explicit per-call
+                // opt-in may use the foreground rung without a pointless verified no-op.
+                foreground_fallback = true;
+            } else {
+                return ToolResult::error(
+                    "drag modifiers require delivery_mode:\"foreground\" on Windows; posted \
+                     messages and pen injection cannot carry live modifier-key state",
+                )
+                .with_structured(json!({
+                    "code": "background_unavailable",
+                    "effect": "refused",
+                    "escalation": {
+                        "recommended": "foreground",
+                        "reason": "Windows modifier drags require SendInput so the target observes live modifier state"
+                    }
+                }));
+            }
         }
 
         // Accepts numeric JSON as either float or integer — coerce both to f64.
@@ -241,17 +257,44 @@ impl Tool for DragTool {
         let (sx_from, sy_from) = bitmap_to_screen(hwnd, from_x as i32, from_y as i32);
         let (sx_to, sy_to) = bitmap_to_screen(hwnd, to_x as i32, to_y as i32);
 
-        // delivery_mode:"background" on WinUI3: a pointer drag can't both land and
-        // hold the contract — the content island only consumes real
-        // system-queue pointer input (which the pen/touch injector delivers but
-        // at the cost of click-activating the frame: 8/8 foreground steals) and
-        // ignores posted WM_* drag messages; UIA has no drag analogue. Return
-        // the structured error so the caller retries with delivery_mode:foreground
-        // (a WinUI3 Slider can also be set with the set_value tool, which uses
-        // UIA RangeValuePattern and holds the contract).
-        if delivery.is_background() {
-            if let Some(r) = winui3_background_gesture(&None, pid, hwnd, None, 1, &button).await {
-                return r;
+        // delivery_mode:"background" on WinUI3 / composition-hosted XAML: a
+        // pointer drag can't both land and hold the contract — the content
+        // island only consumes real system-queue pointer input (which the
+        // pen/touch injector delivers but at the cost of click-activating the
+        // frame: 8/8 foreground steals) and ignores posted WM_* drag messages;
+        // UIA has no drag analogue. Windows 11 Paint is one of these targets
+        // even though its top-level class is MSPaintApp rather than
+        // WinUIDesktopWin32WindowClass, so detect the composition input island
+        // structurally. With an explicit per-call opt-in, use the foreground
+        // rung immediately instead of returning after a known no-op; strict
+        // background still returns the structured error.
+        let composition_xaml_drag_target = if delivery.is_background() {
+            tokio::task::spawn_blocking(move || {
+                crate::input::delivery::is_winui3_target_window(hwnd)
+                    || crate::input::delivery::has_composition_input_island(hwnd)
+            })
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        if delivery.is_background() && composition_xaml_drag_target {
+            if allow_foreground_fallback {
+                foreground_fallback = true;
+            } else {
+                if let Some(r) =
+                    winui3_background_gesture(&None, pid, hwnd, None, 1, &button).await
+                {
+                    return r;
+                }
+                return crate::input::delivery::background_unavailable_error_with_cause(
+                    hwnd,
+                    EventKind::MouseMove,
+                    "the target hosts a XAML composition input island that only consumes \
+                     real system-queue pointer input; posted drag messages are accepted \
+                     but never become a canvas stroke. Retry with delivery_mode:\"foreground\" \
+                     or allow_foreground_fallback:true.",
+                );
             }
         }
 
@@ -314,7 +357,7 @@ impl Tool for DragTool {
         // state, so those targets see a button-up world during the drag
         // and never start tracking). Like the foreground click, it activates
         // the target and refuses rather than drag in a window that covers it.
-        if delivery == DeliveryMode::Foreground {
+        if delivery == DeliveryMode::Foreground || foreground_fallback {
             let btn_fg = button.clone();
             pin_overlay_above(&cursor_key, hwnd);
             let prev_fg_addr = unsafe {
@@ -349,11 +392,27 @@ impl Tool for DragTool {
                 format!(" ({} button)", button)
             };
             return match send_result {
-                Ok(Ok(())) => ToolResult::text(format!(
-                    "✅ Sent drag{button_suffix} via SendInput on pid {raw_pid} \
-                     from screen ({sx_from},{sy_from}) → ({sx_to},{sy_to}) \
-                     in {duration_ms}ms / {steps} steps (delivery_mode:foreground)."
-                )),
+                Ok(Ok(())) => {
+                    let delivery_outcome = if foreground_fallback {
+                        "foreground_fallback"
+                    } else {
+                        "foreground"
+                    };
+                    ToolResult::text(format!(
+                        "✅ Sent drag{button_suffix} via SendInput on pid {raw_pid} \
+                         from screen ({sx_from},{sy_from}) → ({sx_to},{sy_to}) \
+                         in {duration_ms}ms / {steps} steps (delivery_mode:{delivery_outcome})."
+                    ))
+                    .with_structured(json!({
+                        "path": "SendInput",
+                        "delivery_mode": delivery_outcome,
+                        "foreground_fallback": foreground_fallback,
+                        "composition_xaml_drag_target": composition_xaml_drag_target,
+                        "effect": "unverifiable",
+                        "from": {"x": sx_from, "y": sy_from},
+                        "to": {"x": sx_to, "y": sy_to},
+                    }))
+                }
                 Ok(Err(e)) => {
                     let message = e.to_string();
                     if message.starts_with("foreground_unavailable:") {
@@ -499,5 +558,41 @@ mod drag_modifier_tests {
             assert_eq!(structured["effect"], "refused");
             assert_eq!(structured["escalation"]["recommended"], "foreground");
         }
+    }
+
+    #[test]
+    fn drag_schema_advertises_per_call_foreground_fallback_opt_in() {
+        let tool = DragTool {
+            state: super::ToolState::new(None),
+        };
+        let schema = &tool.def().input_schema;
+        assert_eq!(
+            schema["properties"]["allow_foreground_fallback"]["type"],
+            "boolean"
+        );
+    }
+
+    // With the per-call opt-in, a modifier drag may leave the always-impossible
+    // background gate. The unknown pid then fails later during ordinary target
+    // resolution; it must not fail with the modifier background_unavailable
+    // refusal being tested above.
+    #[tokio::test]
+    async fn fallback_opt_in_lets_modifier_drag_past_the_background_gate() {
+        let tool = DragTool {
+            state: super::ToolState::new(None),
+        };
+        let result = tool
+            .invoke(json!({
+                "pid": 0x7fff_fff0_i64,
+                "from_x": 10, "from_y": 10, "to_x": 50, "to_y": 10,
+                "modifier": ["ctrl"],
+                "allow_foreground_fallback": true
+            }))
+            .await;
+        let code = result
+            .structured_content
+            .as_ref()
+            .and_then(|structured| structured["code"].as_str());
+        assert_ne!(code, Some("background_unavailable"));
     }
 }
