@@ -143,6 +143,177 @@ mod frame_geometry {
 
 use frame_geometry::FrameGeometry;
 
+mod route_cache {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    pub(super) const MAX_ENTRIES: usize = 256;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum CaptureRoute {
+        /// Hardware WGC (`D3D_DRIVER_TYPE_HARDWARE`) succeeded on this window.
+        WgcHardware,
+        /// Software WARP WGC (`D3D_DRIVER_TYPE_WARP`) succeeded on this window.
+        WgcSoftware,
+        /// Desktop-region BitBlt fallback succeeded while unobstructed.
+        ScreenRegion,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Entry {
+        pid: u32,
+        route: CaptureRoute,
+        last_used: u64,
+    }
+
+    #[derive(Default)]
+    pub(super) struct CaptureRouteCache {
+        entries: HashMap<u64, Entry>,
+        clock: u64,
+    }
+
+    impl CaptureRouteCache {
+        pub fn get(&mut self, hwnd: u64, pid: u32) -> Option<CaptureRoute> {
+            if pid == 0 {
+                return None;
+            }
+            match self.entries.get_mut(&hwnd) {
+                Some(entry) if entry.pid == pid => {
+                    self.clock = self.clock.wrapping_add(1);
+                    entry.last_used = self.clock;
+                    Some(entry.route)
+                }
+                Some(_) => {
+                    // HWND was recycled by a different process; drop the stale entry.
+                    self.entries.remove(&hwnd);
+                    None
+                }
+                None => None,
+            }
+        }
+
+        pub fn record(&mut self, hwnd: u64, pid: u32, route: CaptureRoute) {
+            if pid == 0 {
+                return;
+            }
+            self.clock = self.clock.wrapping_add(1);
+            let tick = self.clock;
+            if !self.entries.contains_key(&hwnd) && self.entries.len() >= MAX_ENTRIES {
+                let oldest = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(&key, _)| key);
+                if let Some(oldest_hwnd) = oldest {
+                    self.entries.remove(&oldest_hwnd);
+                }
+            }
+            self.entries.insert(
+                hwnd,
+                Entry {
+                    pid,
+                    route,
+                    last_used: tick,
+                },
+            );
+        }
+
+        pub fn invalidate(&mut self, hwnd: u64) {
+            self.entries.remove(&hwnd);
+        }
+
+        #[cfg(test)]
+        pub fn len(&self) -> usize {
+            self.entries.len()
+        }
+    }
+
+    static GLOBAL_CACHE: OnceLock<Mutex<CaptureRouteCache>> = OnceLock::new();
+
+    fn global() -> &'static Mutex<CaptureRouteCache> {
+        GLOBAL_CACHE.get_or_init(|| Mutex::new(CaptureRouteCache::default()))
+    }
+
+    pub(super) fn lookup(hwnd: u64, pid: u32) -> Option<CaptureRoute> {
+        let mut guard = global().lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(hwnd, pid)
+    }
+
+    pub(super) fn remember(hwnd: u64, pid: u32, route: CaptureRoute) {
+        let mut guard = global().lock().unwrap_or_else(|e| e.into_inner());
+        guard.record(hwnd, pid, route);
+    }
+
+    pub(super) fn forget(hwnd: u64) {
+        let mut guard = global().lock().unwrap_or_else(|e| e.into_inner());
+        guard.invalidate(hwnd);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{CaptureRoute, CaptureRouteCache, MAX_ENTRIES};
+
+        #[test]
+        fn records_and_hits_matching_hwnd_and_pid() {
+            let mut cache = CaptureRouteCache::default();
+            assert_eq!(cache.get(0x100, 42), None);
+            cache.record(0x100, 42, CaptureRoute::WgcHardware);
+            assert_eq!(cache.get(0x100, 42), Some(CaptureRoute::WgcHardware));
+            // Zero PID is never cached or matched.
+            cache.record(0x200, 0, CaptureRoute::WgcSoftware);
+            assert_eq!(cache.get(0x200, 0), None);
+            assert_eq!(cache.get(0x100, 0), None);
+        }
+
+        #[test]
+        fn drops_entry_when_hwnd_is_recycled_by_another_process() {
+            let mut cache = CaptureRouteCache::default();
+            cache.record(0x100, 42, CaptureRoute::WgcHardware);
+            assert_eq!(cache.get(0x100, 99), None);
+            assert_eq!(cache.len(), 0);
+            // Old PID no longer matches after recycle drop.
+            assert_eq!(cache.get(0x100, 42), None);
+        }
+
+        #[test]
+        fn invalidate_clears_route_for_fallback_retry() {
+            let mut cache = CaptureRouteCache::default();
+            cache.record(0x100, 42, CaptureRoute::ScreenRegion);
+            cache.invalidate(0x100);
+            assert_eq!(cache.get(0x100, 42), None);
+            assert_eq!(cache.len(), 0);
+        }
+
+        #[test]
+        fn evicts_least_recently_used_entry_at_capacity() {
+            let mut cache = CaptureRouteCache::default();
+            for i in 0..MAX_ENTRIES {
+                cache.record(i as u64 + 1, 10, CaptureRoute::WgcHardware);
+            }
+            assert_eq!(cache.len(), MAX_ENTRIES);
+            // Touch hwnd 1 so hwnd 2 becomes the oldest entry.
+            assert_eq!(cache.get(1, 10), Some(CaptureRoute::WgcHardware));
+            cache.record((MAX_ENTRIES + 1) as u64, 10, CaptureRoute::WgcSoftware);
+            assert_eq!(cache.len(), MAX_ENTRIES);
+            assert_eq!(cache.get(1, 10), Some(CaptureRoute::WgcHardware));
+            assert_eq!(cache.get(2, 10), None);
+            assert_eq!(
+                cache.get((MAX_ENTRIES + 1) as u64, 10),
+                Some(CaptureRoute::WgcSoftware)
+            );
+        }
+    }
+}
+
+use route_cache::CaptureRoute;
+
+unsafe fn window_owner_pid(hwnd: HWND) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    pid
+}
+
 /// After GetDIBits we have BGRA bytes from PrintWindow. If essentially every
 /// pixel is fully-transparent black or fully-opaque black, treat the capture
 /// as "PrintWindow didn't render this surface" and let the caller fall back
@@ -265,18 +436,36 @@ fn normalize_wgc_frame(
     Ok((cropped, frame.width as u32, frame.height as u32, frame))
 }
 
-fn screenshot_window_via_wgc_checked(hwnd: u64) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
-    let validate = |frame: (Vec<u8>, u32, u32)| {
-        let (geometry, dwm) = unsafe { window_geometry(HWND(hwnd as *mut _)) }?;
-        normalize_wgc_frame(frame.0, frame.1, frame.2, geometry, dwm)
-    };
-    let hardware = crate::wgc::screenshot_window_via_wgc(hwnd).and_then(validate);
-    match hardware {
-        Ok(frame) => Ok(frame),
+fn validate_wgc_for_hwnd(
+    hwnd: u64,
+    frame: (Vec<u8>, u32, u32),
+) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
+    let (geometry, dwm) = unsafe { window_geometry(HWND(hwnd as *mut _)) }?;
+    normalize_wgc_frame(frame.0, frame.1, frame.2, geometry, dwm)
+}
+
+fn screenshot_window_via_wgc_hardware_checked(
+    hwnd: u64,
+) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
+    crate::wgc::screenshot_window_via_wgc(hwnd).and_then(|frame| validate_wgc_for_hwnd(hwnd, frame))
+}
+
+fn screenshot_window_via_wgc_software_checked(
+    hwnd: u64,
+) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
+    crate::wgc::screenshot_window_via_wgc_software(hwnd)
+        .and_then(|frame| validate_wgc_for_hwnd(hwnd, frame))
+}
+
+fn screenshot_window_via_wgc_checked(
+    hwnd: u64,
+) -> Result<(Vec<u8>, u32, u32, FrameGeometry, CaptureRoute)> {
+    match screenshot_window_via_wgc_hardware_checked(hwnd) {
+        Ok((pixels, w, h, geometry)) => Ok((pixels, w, h, geometry, CaptureRoute::WgcHardware)),
         Err(error) => {
             tracing::warn!(target: "cua-driver", "screenshot: hardware WGC unusable for hwnd 0x{hwnd:x}: {error}; retrying with software WARP.");
-            crate::wgc::screenshot_window_via_wgc_software(hwnd)
-                .and_then(validate)
+            screenshot_window_via_wgc_software_checked(hwnd)
+                .map(|(pixels, w, h, geometry)| (pixels, w, h, geometry, CaptureRoute::WgcSoftware))
                 .map_err(|software| {
                     anyhow::anyhow!("hardware WGC failed: {error}; software WGC failed: {software}")
                 })
@@ -561,29 +750,38 @@ fn screenshot_window_mapped(hwnd: u64) -> Result<(Vec<u8>, bool, Option<FrameGeo
             // no usable GDI surface even though DWM is already rendering it.
             // WGC reads the compositor-owned frame and is therefore the right
             // first fallback for this class of capture failure.
+            let target = HWND(hwnd as *mut _);
+            let owner_pid = unsafe { window_owner_pid(target) };
             match screenshot_window_via_wgc_checked(hwnd) {
-                Ok((pixels, width, height, geometry)) => Ok((
-                    cua_driver_core::image_utils::encode_bgra_to_png(&pixels, width, height)?,
-                    false,
-                    Some(geometry),
-                )),
+                Ok((pixels, width, height, geometry, route)) => {
+                    route_cache::remember(hwnd, owner_pid, route);
+                    Ok((
+                        cua_driver_core::image_utils::encode_bgra_to_png(&pixels, width, height)?,
+                        false,
+                        Some(geometry),
+                    ))
+                }
                 Err(wgc_error) => {
                     // Headless/virtualized Windows sessions can expose DWM but
                     // no WGC-compatible hardware device. Once a window is
                     // visible, a desktop-region crop remains a truthful final
                     // fallback; report whether another window covered it.
-                    let target = HWND(hwnd as *mut _);
                     let occluded = unsafe { target_is_obscured(target) };
                     match unsafe { screenshot_via_screen_region(target) } {
-                        Ok((pixels, width, height, geometry)) => Ok((
-                            cua_driver_core::image_utils::encode_bgra_to_png(
-                                &pixels,
-                                width as u32,
-                                height as u32,
-                            )?,
-                            occluded,
-                            Some(geometry),
-                        )),
+                        Ok((pixels, width, height, geometry)) => {
+                            if !occluded {
+                                route_cache::remember(hwnd, owner_pid, CaptureRoute::ScreenRegion);
+                            }
+                            Ok((
+                                cua_driver_core::image_utils::encode_bgra_to_png(
+                                    &pixels,
+                                    width as u32,
+                                    height as u32,
+                                )?,
+                                occluded,
+                                Some(geometry),
+                            ))
+                        }
                         Err(screen_error) => Err(primary_error.context(format!(
                             "Windows.Graphics.Capture fallback failed: {wgc_error}; \
                              desktop-region fallback failed: {screen_error}"
@@ -642,6 +840,58 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         );
     }
 
+    // Reuse the last known working fallback route for this (HWND, PID) so
+    // non-XAML GPU/DirectComposition/Qt/Electron windows don't re-pay a wasted
+    // PrintWindow + GetDIBits + black-frame check (or failed hardware WGC) on
+    // every screenshot. Any error or newly-detected occlusion invalidates the
+    // cached route and falls straight through to the full detection chain.
+    let owner_pid = window_owner_pid(hwnd);
+    if let Some(cached) = route_cache::lookup(hwnd_raw, owner_pid) {
+        match cached {
+            CaptureRoute::WgcHardware => {
+                if let Ok((pixels, w, h, geometry)) =
+                    screenshot_window_via_wgc_hardware_checked(hwnd_raw)
+                {
+                    return Ok((
+                        cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w, h)?,
+                        false,
+                        Some(geometry),
+                    ));
+                }
+                route_cache::forget(hwnd_raw);
+            }
+            CaptureRoute::WgcSoftware => {
+                if let Ok((pixels, w, h, geometry)) =
+                    screenshot_window_via_wgc_software_checked(hwnd_raw)
+                {
+                    return Ok((
+                        cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w, h)?,
+                        false,
+                        Some(geometry),
+                    ));
+                }
+                route_cache::forget(hwnd_raw);
+            }
+            CaptureRoute::ScreenRegion => {
+                let capture = if target_is_obscured(hwnd) {
+                    None
+                } else {
+                    screenshot_via_screen_region(hwnd).ok()
+                };
+                if let Some((pixels, w, h, geometry)) = capture {
+                    return Ok((
+                        cua_driver_core::image_utils::encode_bgra_to_png(
+                            &pixels, w as u32, h as u32,
+                        )?,
+                        false,
+                        Some(geometry),
+                    ));
+                }
+                route_cache::forget(hwnd_raw);
+            }
+        }
+    }
+
     // CUA-542 routing: for known XAML / WinUI3 / UWP targets, the
     // PrintWindow GDI path returns black (DirectComposition isn't in
     // the GDI back-buffer). We try Windows.Graphics.Capture (WGC)
@@ -653,7 +903,8 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     // path, then to PrintWindow as a last resort.
     if crate::input::is_xaml_host_hwnd(hwnd_raw) {
         match screenshot_window_via_wgc_checked(hwnd_raw) {
-            Ok((pixels, w, h, geometry)) => {
+            Ok((pixels, w, h, geometry, route)) => {
+                route_cache::remember(hwnd_raw, owner_pid, route);
                 return Ok((
                     cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w, h)?,
                     false, // WGC reads target's own pixels — never occluded by definition
@@ -671,6 +922,9 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         let occluded = target_is_obscured(hwnd);
         match screenshot_via_screen_region(hwnd) {
             Ok((pixels, w, h, geometry)) => {
+                if !occluded {
+                    route_cache::remember(hwnd_raw, owner_pid, CaptureRoute::ScreenRegion);
+                }
                 return Ok((
                     cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w as u32, h as u32)?,
                     occluded,
@@ -828,7 +1082,8 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     let mostly_black = is_mostly_black_bgra(&pixels);
     if mostly_black {
         match screenshot_window_via_wgc_checked(hwnd_raw) {
-            Ok((alt_pixels, w, h, geometry)) => {
+            Ok((alt_pixels, w, h, geometry, route)) => {
+                route_cache::remember(hwnd_raw, owner_pid, route);
                 return Ok((
                     cua_driver_core::image_utils::encode_bgra_to_png(&alt_pixels, w, h)?,
                     false,
@@ -846,6 +1101,9 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         let occluded = target_is_obscured(hwnd);
         match screenshot_via_screen_region(hwnd) {
             Ok((alt_pixels, alt_w, alt_h, geometry)) => {
+                if !occluded {
+                    route_cache::remember(hwnd_raw, owner_pid, CaptureRoute::ScreenRegion);
+                }
                 return Ok((
                     cua_driver_core::image_utils::encode_bgra_to_png(
                         &alt_pixels,
