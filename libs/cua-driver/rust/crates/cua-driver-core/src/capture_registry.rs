@@ -1336,7 +1336,7 @@ mod tests {
             .publish(publication(jpeg.clone(), target.clone(), "session-a", 1))
             .unwrap();
         let stored = service
-            .read_for_perception(id, &binding(1, "session-a", 1))
+            .read_for_perception(id, &service.binding("session-a", 1).unwrap())
             .unwrap();
         assert_eq!(stored.png_bytes().as_ref(), jpeg.as_slice());
 
