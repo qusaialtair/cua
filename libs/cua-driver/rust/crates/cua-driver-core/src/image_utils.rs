@@ -644,6 +644,192 @@ pub fn diff_captured_images_region(
     })
 }
 
+/// Shape-aware pixel evidence for stroke actions. Coverage is measured along
+/// densely sampled stroke centerlines rather than over the whole tolerance
+/// mask, so a thin but correct stroke can score highly. Unexpected pixels are
+/// changed pixels outside that tolerance mask. Permille values are rounded
+/// integers so the public contract remains exact and comparable.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualShapeMatch {
+    pub expected_samples: u64,
+    pub covered_samples: u64,
+    pub coverage_permille: u64,
+    pub unexpected_changed_pixels: u64,
+    pub unexpected_permille: u64,
+    pub tolerance_px: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ShapeSegment {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+}
+
+fn point_segment_distance(px: f64, py: f64, segment: ShapeSegment) -> f64 {
+    let dx = segment.x2 - segment.x1;
+    let dy = segment.y2 - segment.y1;
+    let denominator = dx * dx + dy * dy;
+    if denominator <= f64::EPSILON {
+        return (px - segment.x1).hypot(py - segment.y1);
+    }
+    let fraction =
+        (((px - segment.x1) * dx + (py - segment.y1) * dy) / denominator).clamp(0.0, 1.0);
+    let x = segment.x1 + fraction * dx;
+    let y = segment.y1 + fraction * dy;
+    (px - x).hypot(py - y)
+}
+
+fn rounded_permille(numerator: u64, denominator: u64) -> u64 {
+    if denominator == 0 {
+        0
+    } else {
+        (numerator.saturating_mul(1000) + denominator / 2) / denominator
+    }
+}
+
+/// Compare changed pixels with the expected stroke centerlines. `strokes` are
+/// complete polylines in capture pixels. The metric is evidence, not intent
+/// confirmation: tolerance masks cannot know the target app's brush width or
+/// semantic drawing state.
+pub fn shape_match_captured_images_region(
+    before: &CapturedImage,
+    after: &CapturedImage,
+    threshold: u8,
+    region: Option<[i32; 4]>,
+    strokes: &[Vec<(f64, f64)>],
+    tolerance_px: f64,
+) -> Result<VisualShapeMatch> {
+    if strokes.is_empty() {
+        bail!("shape match requires at least one stroke");
+    }
+    if !tolerance_px.is_finite() || tolerance_px < 0.0 || tolerance_px > 64.0 {
+        bail!("shape match tolerance must be finite and between 0 and 64 capture pixels");
+    }
+    let mut segments = Vec::new();
+    for stroke in strokes {
+        if stroke.len() < 2 {
+            bail!("shape match strokes require at least two points");
+        }
+        for (a, b) in stroke.iter().zip(stroke.iter().skip(1)) {
+            if ![a.0, a.1, b.0, b.1].iter().all(|value| value.is_finite()) {
+                bail!("shape match stroke coordinates must be finite");
+            }
+            segments.push(ShapeSegment {
+                x1: a.0,
+                y1: a.1,
+                x2: b.0,
+                y2: b.1,
+            });
+        }
+    }
+
+    let before = raw_capture_frame(before)?;
+    let after = raw_capture_frame(after)?;
+    if before.width != after.width || before.height != after.height {
+        bail!(
+            "shape match size mismatch: {}x{} vs {}x{}",
+            before.width,
+            before.height,
+            after.width,
+            after.height
+        );
+    }
+    let expected = before.width as usize * before.height as usize * 4;
+    if before.rgba.len() != expected || after.rgba.len() != expected {
+        bail!("shape match input has an invalid pixel buffer length");
+    }
+    let region = region
+        .map(|region| clip_diff_region(before.width, before.height, region))
+        .transpose()?;
+    let [x1, y1, x2, y2] = region.unwrap_or([0, 0, before.width, before.height]);
+    let total = u64::from(x2 - x1) * u64::from(y2 - y1);
+    let tolerance = tolerance_px.max(0.5);
+    let tolerance_i32 = tolerance.ceil() as i32;
+
+    let pixel_count = before.width as usize * before.height as usize;
+    let mut changed_mask = vec![false; pixel_count];
+    let mut unexpected_changed_pixels = 0u64;
+    for y in y1..y2 {
+        for x in x1..x2 {
+            let index = (y * before.width + x) as usize;
+            let byte_index = index * 4;
+            let a = &before.rgba[byte_index..byte_index + 4];
+            let b = &after.rgba[byte_index..byte_index + 4];
+            let changed = (0..3)
+                .map(|channel| a[channel].abs_diff(b[channel]))
+                .max()
+                .unwrap_or(0)
+                > threshold;
+            if !changed {
+                continue;
+            }
+            changed_mask[index] = true;
+            let px = f64::from(x) + 0.5;
+            let py = f64::from(y) + 0.5;
+            let inside = segments
+                .iter()
+                .any(|segment| point_segment_distance(px, py, *segment) <= tolerance);
+            if !inside {
+                unexpected_changed_pixels += 1;
+            }
+        }
+    }
+
+    // Sample approximately once per capture pixel of arc length. Endpoints are
+    // included; duplicate vertices slightly over-weight junctions, which is
+    // acceptable for an evidence metric and preserves interior vertex fidelity.
+    let mut expected_samples = 0u64;
+    let mut covered_samples = 0u64;
+    for segment in &segments {
+        let length = (segment.x2 - segment.x1).hypot(segment.y2 - segment.y1);
+        let divisions = length.ceil().max(1.0) as usize;
+        for step in 0..=divisions {
+            let fraction = step as f64 / divisions as f64;
+            let sx = segment.x1 + (segment.x2 - segment.x1) * fraction;
+            let sy = segment.y1 + (segment.y2 - segment.y1) * fraction;
+            if sx < f64::from(x1)
+                || sx >= f64::from(x2)
+                || sy < f64::from(y1)
+                || sy >= f64::from(y2)
+            {
+                continue;
+            }
+            expected_samples += 1;
+            let cx = sx.round() as i32;
+            let cy = sy.round() as i32;
+            let left = (cx - tolerance_i32).max(x1 as i32);
+            let right = (cx + tolerance_i32).min(x2 as i32 - 1);
+            let top = (cy - tolerance_i32).max(y1 as i32);
+            let bottom = (cy + tolerance_i32).min(y2 as i32 - 1);
+            let mut covered = false;
+            'search: for yy in top..=bottom {
+                for xx in left..=right {
+                    if (f64::from(xx) + 0.5 - sx).hypot(f64::from(yy) + 0.5 - sy) <= tolerance
+                        && changed_mask[(yy as u32 * before.width + xx as u32) as usize]
+                    {
+                        covered = true;
+                        break 'search;
+                    }
+                }
+            }
+            if covered {
+                covered_samples += 1;
+            }
+        }
+    }
+
+    Ok(VisualShapeMatch {
+        expected_samples,
+        covered_samples,
+        coverage_permille: rounded_permille(covered_samples, expected_samples),
+        unexpected_changed_pixels,
+        unexpected_permille: rounded_permille(unexpected_changed_pixels, total),
+        tolerance_px: tolerance_px.ceil() as u32,
+    })
+}
+
 /// Full-frame variant of [`diff_captured_images_region`].
 pub fn diff_captured_images(
     before: &CapturedImage,
@@ -931,6 +1117,73 @@ mod tests {
         assert_eq!(diff.changed_pixels, 1);
         assert_eq!(diff.changed_bounds, Some([3, 2, 4, 3]));
         assert!(diff_captured_images_region(&before, &after, 25, Some([9, 9, 10, 10])).is_err());
+    }
+
+    #[test]
+    fn shape_match_separates_expected_stroke_coverage_from_unexpected_ink() {
+        let before = CapturedImage::Bgra(RgbaFrame {
+            width: 12,
+            height: 8,
+            rgba: vec![0u8; 12 * 8 * 4],
+        });
+        let mut pixels = vec![0u8; 12 * 8 * 4];
+        // Expected horizontal stroke centered on row 2: changed pixels x=2..8.
+        for x in 2..=8 {
+            pixels[((2 * 12 + x) * 4) as usize] = 90;
+        }
+        // Unexpected connector/noise pixel far from the expected stroke.
+        pixels[((6 * 12 + 9) * 4) as usize] = 90;
+        let after = CapturedImage::Bgra(RgbaFrame {
+            width: 12,
+            height: 8,
+            rgba: pixels,
+        });
+        let shape = shape_match_captured_images_region(
+            &before,
+            &after,
+            25,
+            None,
+            &[vec![(1.0, 2.5), (9.0, 2.5)]],
+            1.0,
+        )
+        .unwrap();
+        assert!(shape.expected_samples >= 8, "{shape:?}");
+        assert!(shape.covered_samples >= 7, "{shape:?}");
+        assert!(shape.coverage_permille >= 750, "{shape:?}");
+        assert_eq!(shape.unexpected_changed_pixels, 1);
+        assert_eq!(shape.tolerance_px, 1);
+    }
+
+    #[test]
+    fn shape_match_rejects_invalid_inputs() {
+        let raw = CapturedImage::Bgra(RgbaFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![0u8; 2 * 2 * 4],
+        });
+        assert!(shape_match_captured_images_region(&raw, &raw, 25, None, &[], 1.0).is_err());
+        assert!(
+            shape_match_captured_images_region(&raw, &raw, 25, None, &[vec![(0.0, 0.0)]], 1.0,)
+                .is_err()
+        );
+        assert!(shape_match_captured_images_region(
+            &raw,
+            &CapturedImage::Png(vec![]),
+            25,
+            None,
+            &[vec![(0.0, 0.0), (1.0, 1.0)]],
+            1.0,
+        )
+        .is_err());
+        assert!(shape_match_captured_images_region(
+            &raw,
+            &raw,
+            25,
+            None,
+            &[vec![(0.0, 0.0), (f64::NAN, 1.0)]],
+            1.0,
+        )
+        .is_err());
     }
 
     #[test]

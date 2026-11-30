@@ -7615,6 +7615,50 @@ resources:
     }
 
     #[test]
+    fn typed_visual_shape_match_survives_the_public_projection() {
+        let result = published_action(
+            "drag",
+            "Sent, effect not verified: drag complete. visual_verify: changed (120 changed px)",
+            serde_json::json!({
+                "path": "SendInput",
+                "effect": "unverifiable",
+                "evidence": [{"kind":"screenshot_comparison","detail":"120 pixels changed"}],
+                "visual_verification": {
+                    "effect": "changed",
+                    "width": 100,
+                    "height": 80,
+                    "region": {"left": 10, "top": 20, "right": 90, "bottom": 70},
+                    "total_pixels": 4000,
+                    "changed_pixels": 120,
+                    "max_channel_delta": 255,
+                    "changed_bounds": {"left": 20, "top": 30, "right": 60, "bottom": 50},
+                    "threshold": 25,
+                    "shape_match": {
+                        "expected_samples": 42,
+                        "covered_samples": 39,
+                        "coverage_permille": 929,
+                        "unexpected_changed_pixels": 2,
+                        "unexpected_permille": 1,
+                        "tolerance_px": 6
+                    }
+                }
+            }),
+        );
+        let structured = result.structured_content.as_ref().unwrap();
+        assert_eq!(structured["visual_verification"]["effect"], "changed");
+        assert_eq!(
+            structured["visual_verification"]["shape_match"]["coverage_permille"],
+            929
+        );
+        assert_eq!(
+            structured["visual_verification"]["shape_match"]["unexpected_changed_pixels"],
+            2
+        );
+        cua_driver_contract::validate_success_output("drag", structured.clone())
+            .expect("shape-aware visual evidence must satisfy the public contract");
+    }
+
+    #[test]
     fn suspected_noop_and_partial_action_text_drop_the_success_glyph() {
         for (tool, effect, lead) in [
             (

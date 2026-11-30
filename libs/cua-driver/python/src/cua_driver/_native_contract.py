@@ -1874,13 +1874,104 @@ class _UniffiFfiConverterOptionalUInt8(_UniffiConverterRustBuffer):
             raise InternalError("Unexpected flag byte for optional type")
 
 @dataclass
+class ActionVisualShapeMatch:
+    """
+    Shape-aware stroke evidence within a visual comparison. Coverage is
+    sampled along the expected stroke centerlines; unexpected pixels are
+    changed pixels outside the stroke tolerance mask. Values are integer
+    counts/permille so the evidence remains exact and comparison-friendly.
+"""
+    def __init__(self, *, expected_samples:int, covered_samples:int, coverage_permille:int, unexpected_changed_pixels:int, unexpected_permille:int, tolerance_px:int):
+        self.expected_samples = expected_samples
+        self.covered_samples = covered_samples
+        self.coverage_permille = coverage_permille
+        self.unexpected_changed_pixels = unexpected_changed_pixels
+        self.unexpected_permille = unexpected_permille
+        self.tolerance_px = tolerance_px
+
+
+
+
+    def __str__(self):
+        return "ActionVisualShapeMatch(expected_samples={}, covered_samples={}, coverage_permille={}, unexpected_changed_pixels={}, unexpected_permille={}, tolerance_px={})".format(self.expected_samples, self.covered_samples, self.coverage_permille, self.unexpected_changed_pixels, self.unexpected_permille, self.tolerance_px)
+    def __eq__(self, other):
+        if self.expected_samples != other.expected_samples:
+            return False
+        if self.covered_samples != other.covered_samples:
+            return False
+        if self.coverage_permille != other.coverage_permille:
+            return False
+        if self.unexpected_changed_pixels != other.unexpected_changed_pixels:
+            return False
+        if self.unexpected_permille != other.unexpected_permille:
+            return False
+        if self.tolerance_px != other.tolerance_px:
+            return False
+        return True
+
+class _UniffiFfiConverterTypeActionVisualShapeMatch(_UniffiConverterRustBuffer):
+    @staticmethod
+    def read(buf):
+        return ActionVisualShapeMatch(
+            expected_samples=_UniffiFfiConverterUInt64.read(buf),
+            covered_samples=_UniffiFfiConverterUInt64.read(buf),
+            coverage_permille=_UniffiFfiConverterUInt64.read(buf),
+            unexpected_changed_pixels=_UniffiFfiConverterUInt64.read(buf),
+            unexpected_permille=_UniffiFfiConverterUInt64.read(buf),
+            tolerance_px=_UniffiFfiConverterUInt32.read(buf),
+        )
+
+    @staticmethod
+    def check_lower(value):
+        _UniffiFfiConverterUInt64.check_lower(value.expected_samples)
+        _UniffiFfiConverterUInt64.check_lower(value.covered_samples)
+        _UniffiFfiConverterUInt64.check_lower(value.coverage_permille)
+        _UniffiFfiConverterUInt64.check_lower(value.unexpected_changed_pixels)
+        _UniffiFfiConverterUInt64.check_lower(value.unexpected_permille)
+        _UniffiFfiConverterUInt32.check_lower(value.tolerance_px)
+
+    @staticmethod
+    def write(value, buf):
+        _UniffiFfiConverterUInt64.write(value.expected_samples, buf)
+        _UniffiFfiConverterUInt64.write(value.covered_samples, buf)
+        _UniffiFfiConverterUInt64.write(value.coverage_permille, buf)
+        _UniffiFfiConverterUInt64.write(value.unexpected_changed_pixels, buf)
+        _UniffiFfiConverterUInt64.write(value.unexpected_permille, buf)
+        _UniffiFfiConverterUInt32.write(value.tolerance_px, buf)
+
+class _UniffiFfiConverterOptionalTypeActionVisualShapeMatch(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        if value is not None:
+            _UniffiFfiConverterTypeActionVisualShapeMatch.check_lower(value)
+
+    @classmethod
+    def write(cls, value, buf):
+        if value is None:
+            buf.write_u8(0)
+            return
+
+        buf.write_u8(1)
+        _UniffiFfiConverterTypeActionVisualShapeMatch.write(value, buf)
+
+    @classmethod
+    def read(cls, buf):
+        flag = buf.read_u8()
+        if flag == 0:
+            return None
+        elif flag == 1:
+            return _UniffiFfiConverterTypeActionVisualShapeMatch.read(buf)
+        else:
+            raise InternalError("Unexpected flag byte for optional type")
+
+@dataclass
 class ActionVisualVerification:
     """
     Machine-readable before/after pixel comparison for canvas-like actions.
     This is observational evidence only: `changed` means pixels changed, not
     that the caller's intended shape or application state was achieved.
 """
-    def __init__(self, *, effect:ActionObservationEffect, width:typing.Optional[int], height:typing.Optional[int], region:typing.Optional[ActionPixelRect], total_pixels:typing.Optional[int], changed_pixels:typing.Optional[int], max_channel_delta:typing.Optional[int], changed_bounds:typing.Optional[ActionPixelRect], threshold:typing.Optional[int], reason:typing.Optional[str]):
+    def __init__(self, *, effect:ActionObservationEffect, width:typing.Optional[int], height:typing.Optional[int], region:typing.Optional[ActionPixelRect], total_pixels:typing.Optional[int], changed_pixels:typing.Optional[int], max_channel_delta:typing.Optional[int], changed_bounds:typing.Optional[ActionPixelRect], threshold:typing.Optional[int], shape_match:typing.Optional[ActionVisualShapeMatch], reason:typing.Optional[str]):
         self.effect = effect
         self.width = width
         self.height = height
@@ -1890,13 +1981,14 @@ class ActionVisualVerification:
         self.max_channel_delta = max_channel_delta
         self.changed_bounds = changed_bounds
         self.threshold = threshold
+        self.shape_match = shape_match
         self.reason = reason
 
 
 
 
     def __str__(self):
-        return "ActionVisualVerification(effect={}, width={}, height={}, region={}, total_pixels={}, changed_pixels={}, max_channel_delta={}, changed_bounds={}, threshold={}, reason={})".format(self.effect, self.width, self.height, self.region, self.total_pixels, self.changed_pixels, self.max_channel_delta, self.changed_bounds, self.threshold, self.reason)
+        return "ActionVisualVerification(effect={}, width={}, height={}, region={}, total_pixels={}, changed_pixels={}, max_channel_delta={}, changed_bounds={}, threshold={}, shape_match={}, reason={})".format(self.effect, self.width, self.height, self.region, self.total_pixels, self.changed_pixels, self.max_channel_delta, self.changed_bounds, self.threshold, self.shape_match, self.reason)
     def __eq__(self, other):
         if self.effect != other.effect:
             return False
@@ -1916,6 +2008,8 @@ class ActionVisualVerification:
             return False
         if self.threshold != other.threshold:
             return False
+        if self.shape_match != other.shape_match:
+            return False
         if self.reason != other.reason:
             return False
         return True
@@ -1933,6 +2027,7 @@ class _UniffiFfiConverterTypeActionVisualVerification(_UniffiConverterRustBuffer
             max_channel_delta=_UniffiFfiConverterOptionalUInt8.read(buf),
             changed_bounds=_UniffiFfiConverterOptionalTypeActionPixelRect.read(buf),
             threshold=_UniffiFfiConverterOptionalUInt8.read(buf),
+            shape_match=_UniffiFfiConverterOptionalTypeActionVisualShapeMatch.read(buf),
             reason=_UniffiFfiConverterOptionalString.read(buf),
         )
 
@@ -1947,6 +2042,7 @@ class _UniffiFfiConverterTypeActionVisualVerification(_UniffiConverterRustBuffer
         _UniffiFfiConverterOptionalUInt8.check_lower(value.max_channel_delta)
         _UniffiFfiConverterOptionalTypeActionPixelRect.check_lower(value.changed_bounds)
         _UniffiFfiConverterOptionalUInt8.check_lower(value.threshold)
+        _UniffiFfiConverterOptionalTypeActionVisualShapeMatch.check_lower(value.shape_match)
         _UniffiFfiConverterOptionalString.check_lower(value.reason)
 
     @staticmethod
@@ -1960,6 +2056,7 @@ class _UniffiFfiConverterTypeActionVisualVerification(_UniffiConverterRustBuffer
         _UniffiFfiConverterOptionalUInt8.write(value.max_channel_delta, buf)
         _UniffiFfiConverterOptionalTypeActionPixelRect.write(value.changed_bounds, buf)
         _UniffiFfiConverterOptionalUInt8.write(value.threshold, buf)
+        _UniffiFfiConverterOptionalTypeActionVisualShapeMatch.write(value.shape_match, buf)
         _UniffiFfiConverterOptionalString.write(value.reason, buf)
 
 class _UniffiFfiConverterOptionalTypeActionVisualVerification(_UniffiConverterRustBuffer):
@@ -9503,6 +9600,7 @@ __all__ = [
     "ActionNextCall",
     "ActionObservation",
     "ActionPixelRect",
+    "ActionVisualShapeMatch",
     "ActionVisualVerification",
     "ActionResult",
     "AppInfo",

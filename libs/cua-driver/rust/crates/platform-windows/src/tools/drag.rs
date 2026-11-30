@@ -331,7 +331,7 @@ impl Tool for DragTool {
                           SendInput. Background drags with modifiers return background_unavailable because posted messages and \
                           pen injection cannot carry live modifier-key state. When delivery_mode is omitted, \
                           allow_foreground_fallback:true permits this one call to use the foreground SendInput rung after \
-                          the driver determines that no background route can deliver the stroke. \n                          Pass visual_verify:true to compare raw window captures before/after the drag and return bounded pixel evidence in `visual_verification`.".into(),
+                          the driver determines that no background route can deliver the stroke. \n                          Pass visual_verify:true to compare raw window captures before/after the drag and return bounded pixel and stroke-shape evidence in `visual_verification`.".into(),
             input_schema: json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]},{"required":["strokes"]}],"properties":{
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "scope":{"type":"string","enum":["window","desktop"],"description":"Use desktop with no pid/window_id for screen-absolute coordinates."},
@@ -350,7 +350,7 @@ impl Tool for DragTool {
                 "from_zoom":{"type":"boolean","description":"When true, coordinates are in the last zoom image for this pid."},
                 "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                 "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema(),
-                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verification` (changed pixels/bounds, or unknown with reason). Opt-in because it adds two window captures."}
+                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verification` (changed pixels/bounds plus shape_match centerline coverage/unexpected-ink metrics when path/stroke geometry is available, or unknown with reason). Opt-in because it adds two window captures."}
             },"additionalProperties":false}),
             read_only: false, destructive: true, idempotent: false, open_world: true,
         })
@@ -930,88 +930,94 @@ fn visual_unknown(reason: impl Into<String>) -> Value {
     json!({"effect":"unknown","reason":reason.into()})
 }
 
-fn visual_coordinate_points(args: &Value) -> Option<Vec<(f64, f64)>> {
-    if let Some(strokes) = args.get("strokes").and_then(Value::as_array) {
-        let mut points = Vec::new();
-        let mut complete = true;
-        for stroke in strokes {
-            let Some(items) = stroke.as_array() else {
-                complete = false;
-                break;
-            };
-            if items.len() < 2 {
-                complete = false;
-                break;
-            }
-            for point in items {
-                let Some(x) = point.get("x").and_then(Value::as_f64) else {
-                    complete = false;
-                    break;
-                };
-                let Some(y) = point.get("y").and_then(Value::as_f64) else {
-                    complete = false;
-                    break;
-                };
-                points.push((x, y));
-            }
-            if !complete {
-                break;
-            }
-        }
-        if complete && !points.is_empty() {
-            return Some(points);
+fn parse_visual_point(value: &Value) -> Option<(f64, f64)> {
+    Some((
+        value.get("x").and_then(Value::as_f64)?,
+        value.get("y").and_then(Value::as_f64)?,
+    ))
+}
+
+fn parse_visual_stroke(value: &Value) -> Option<Vec<(f64, f64)>> {
+    let items = value.as_array()?;
+    if items.len() < 2 {
+        return None;
+    }
+    let points: Vec<(f64, f64)> = items.iter().filter_map(parse_visual_point).collect();
+    (points.len() == items.len()).then_some(points)
+}
+
+/// Extract the public stroke geometry without flattening pen-lift boundaries.
+/// Endpoint-only drags are represented as one two-point stroke.
+fn visual_coordinate_strokes(args: &Value) -> Option<Vec<Vec<(f64, f64)>>> {
+    if let Some(items) = args.get("strokes").and_then(Value::as_array) {
+        let strokes: Vec<Vec<(f64, f64)>> = items.iter().filter_map(parse_visual_stroke).collect();
+        if strokes.len() == items.len() && !strokes.is_empty() {
+            return Some(strokes);
         }
     }
-    if let Some(items) = args.get("path").and_then(Value::as_array) {
-        let points: Vec<(f64, f64)> = items
-            .iter()
-            .filter_map(|point| {
-                Some((
-                    point.get("x").and_then(Value::as_f64)?,
-                    point.get("y").and_then(Value::as_f64)?,
-                ))
-            })
-            .collect();
-        if points.len() == items.len() && points.len() >= 2 {
-            return Some(points);
+    if let Some(path) = args.get("path") {
+        if let Some(stroke) = parse_visual_stroke(path) {
+            return Some(vec![stroke]);
         }
     }
     let coordinate = |key: &str| args.get(key).and_then(Value::as_f64);
-    Some(vec![
+    Some(vec![vec![
         (coordinate("from_x")?, coordinate("from_y")?),
         (coordinate("to_x")?, coordinate("to_y")?),
-    ])
+    ]])
+}
+
+#[cfg(test)]
+fn visual_coordinate_points(args: &Value) -> Option<Vec<(f64, f64)>> {
+    visual_coordinate_strokes(args).map(|strokes| strokes.into_iter().flatten().collect())
+}
+
+#[derive(Clone, Debug)]
+struct VisualDiffGeometry {
+    region: [i32; 4],
+    strokes: Vec<Vec<(f64, f64)>>,
+    tolerance_px: f64,
 }
 
 /// Convert the drag's public screenshot-pixel coordinates into a padded raw
-/// capture region. Returning `None` intentionally means full-frame evidence:
+/// capture region plus centerline geometry in the same capture-pixel frame.
+/// Returning `None` intentionally means full-frame/non-shape evidence:
 /// desktop scope, zoom coordinates, malformed input, or a missing scale are
 /// not reasons to discard an otherwise useful comparison.
-fn visual_diff_region(state: &ToolState, args: &Value, pid: u32, hwnd: u64) -> Option<[i32; 4]> {
+fn visual_diff_geometry(
+    state: &ToolState,
+    args: &Value,
+    pid: u32,
+    hwnd: u64,
+) -> Option<VisualDiffGeometry> {
     if args.get("scope").and_then(Value::as_str) == Some("desktop")
         || args.get("from_zoom").and_then(Value::as_bool) == Some(true)
     {
         return None;
     }
-    let points = visual_coordinate_points(args)?;
+    let strokes = visual_coordinate_strokes(args)?;
     let ratio = screenshot_scale(state, args, pid, Some(hwnd)).ok()?;
-    let scaled: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x * ratio, y * ratio)).collect();
-    let min_x = scaled
+    let scaled: Vec<Vec<(f64, f64)>> = strokes
         .iter()
-        .map(|point| point.0)
-        .fold(f64::INFINITY, f64::min);
-    let min_y = scaled
-        .iter()
-        .map(|point| point.1)
-        .fold(f64::INFINITY, f64::min);
-    let max_x = scaled
-        .iter()
-        .map(|point| point.0)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let max_y = scaled
-        .iter()
-        .map(|point| point.1)
-        .fold(f64::NEG_INFINITY, f64::max);
+        .map(|stroke| stroke.iter().map(|(x, y)| (x * ratio, y * ratio)).collect())
+        .collect();
+    let points = scaled.iter().flatten();
+    let (min_x, min_y, max_x, max_y) = points.fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(min_x, min_y, max_x, max_y), point| {
+            (
+                min_x.min(point.0),
+                min_y.min(point.1),
+                max_x.max(point.0),
+                max_y.max(point.1),
+            )
+        },
+    );
     if ![min_x, min_y, max_x, max_y]
         .iter()
         .all(|value| value.is_finite())
@@ -1022,12 +1028,18 @@ fn visual_diff_region(state: &ToolState, args: &Value, pid: u32, hwnd: u64) -> O
     // coordinate transform and capture backends. Scale the padding because
     // the coordinates have already been scaled into raw capture pixels.
     let pad = (12.0 * ratio).ceil() as i32 + 2;
-    Some([
-        min_x.floor() as i32 - pad,
-        min_y.floor() as i32 - pad,
-        max_x.ceil() as i32 + pad,
-        max_y.ceil() as i32 + pad,
-    ])
+    Some(VisualDiffGeometry {
+        region: [
+            min_x.floor() as i32 - pad,
+            min_y.floor() as i32 - pad,
+            max_x.ceil() as i32 + pad,
+            max_y.ceil() as i32 + pad,
+        ],
+        strokes: scaled,
+        // The centerline mask is narrower than the evidence-region padding but
+        // still generous enough for Paint's default brush and scaling/rounding.
+        tolerance_px: (4.0 * ratio).ceil() + 2.0,
+    })
 }
 
 fn pixel_rect_json([left, top, right, bottom]: [u32; 4]) -> Value {
@@ -1117,13 +1129,14 @@ impl Tool for VisualObservedDragTool {
         } else {
             args.get("window_id").and_then(Value::as_u64)
         };
-        let region = target.and_then(|hwnd| {
+        let geometry = target.and_then(|hwnd| {
             let pid = args
                 .get("pid")
                 .and_then(Value::as_u64)
                 .and_then(|pid| u32::try_from(pid).ok())?;
-            visual_diff_region(&self.state, &args, pid, hwnd)
+            visual_diff_geometry(&self.state, &args, pid, hwnd)
         });
+        let region = geometry.as_ref().map(|geometry| geometry.region);
         let before = target.map(|hwnd| {
             tokio::task::spawn_blocking(move || {
                 crate::capture::screenshot_window_captured_image(hwnd)
@@ -1153,6 +1166,17 @@ impl Tool for VisualObservedDragTool {
                             &before, &after, 25, region,
                         ) {
                             Ok(diff) => {
+                                let shape_match = geometry.as_ref().and_then(|geometry| {
+                                    cua_driver_core::image_utils::shape_match_captured_images_region(
+                                        &before,
+                                        &after,
+                                        25,
+                                        region,
+                                        &geometry.strokes,
+                                        geometry.tolerance_px,
+                                    )
+                                    .ok()
+                                });
                                 let bounds = format_bounds(diff.changed_bounds);
                                 let region_text = diff
                                     .region
@@ -1160,7 +1184,21 @@ impl Tool for VisualObservedDragTool {
                                         format!("[{left},{top},{right},{bottom}]")
                                     })
                                     .unwrap_or_else(|| "full".to_owned());
-                                json!({
+                                let shape_detail = shape_match
+                                    .as_ref()
+                                    .map(|shape| {
+                                        format!(
+                                            ", shape centerline coverage {}/{} samples ({} permille), unexpected {} pixels ({} permille), tolerance {}px",
+                                            shape.covered_samples,
+                                            shape.expected_samples,
+                                            shape.coverage_permille,
+                                            shape.unexpected_changed_pixels,
+                                            shape.unexpected_permille,
+                                            shape.tolerance_px,
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                let mut visual = json!({
                                     "effect": if diff.changed_pixels > 0 { "changed" } else { "unchanged" },
                                     "width": diff.width,
                                     "height": diff.height,
@@ -1172,7 +1210,7 @@ impl Tool for VisualObservedDragTool {
                                     "mean_channel_delta": diff.mean_channel_delta,
                                     "changed_bounds": diff.changed_bounds.map(pixel_rect_json),
                                     "detail": format!(
-                                        "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25",
+                                        "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25{}",
                                         diff.changed_pixels,
                                         diff.total_pixels,
                                         diff.changed_fraction * 100.0,
@@ -1180,9 +1218,24 @@ impl Tool for VisualObservedDragTool {
                                         diff.height,
                                         region_text,
                                         bounds,
+                                        shape_detail,
                                     ),
                                     "threshold": 25,
-                                })
+                                });
+                                if let Some(shape) = shape_match {
+                                    visual.as_object_mut().expect("visual object").insert(
+                                        "shape_match".into(),
+                                        json!({
+                                            "expected_samples": shape.expected_samples,
+                                            "covered_samples": shape.covered_samples,
+                                            "coverage_permille": shape.coverage_permille,
+                                            "unexpected_changed_pixels": shape.unexpected_changed_pixels,
+                                            "unexpected_permille": shape.unexpected_permille,
+                                            "tolerance_px": shape.tolerance_px,
+                                        }),
+                                    );
+                                }
+                                visual
                             }
                             Err(error) => visual_unknown(format!("diff_failed:{error}")),
                         }
@@ -1304,7 +1357,15 @@ mod drag_modifier_tests {
                 "detail":"window capture comparison: 7/100 pixels changed (7.0000%)",
                 "changed_pixels":7,
                 "changed_fraction":0.07,
-                "changed_bounds":{"left":1,"top":2,"right":3,"bottom":4}
+                "changed_bounds":{"left":1,"top":2,"right":3,"bottom":4},
+                "shape_match":{
+                    "expected_samples":9,
+                    "covered_samples":7,
+                    "coverage_permille":778,
+                    "unexpected_changed_pixels":0,
+                    "unexpected_permille":0,
+                    "tolerance_px":6
+                }
             }),
         );
         let structured = result.structured_content.unwrap();
@@ -1313,6 +1374,10 @@ mod drag_modifier_tests {
         assert_eq!(
             structured["visual_verification"]["changed_bounds"],
             json!({"left":1,"top":2,"right":3,"bottom":4})
+        );
+        assert_eq!(
+            structured["visual_verification"]["shape_match"]["coverage_permille"],
+            778
         );
         let text = result
             .content

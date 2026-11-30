@@ -43,7 +43,7 @@ an unconfirmed action.
 | `effect` | `confirmed`, `partial`, `unverifiable`, `suspected_noop`, `refused` |
 | `route` | `accessibility`, `synthetic_events`, `global_input`, `dom`, `trusted_input` |
 | `delivery.mode` | `background`, `foreground`, `not_applicable`, `unknown` |
-| `evidence[].kind` | `value_readback`, `window_change` |
+| `evidence[].kind` | `value_readback`, `window_change`, `screenshot_comparison` |
 | `evidence[].detail` | optional human readback behind the evidence |
 | `summary` | optional; the result text, verbatim |
 | `error.code` / `error.hint` | only with `effect: refused` |
@@ -51,6 +51,14 @@ an unconfirmed action.
 | `next_call` | optional; `{tool, arguments}`, a call that is safe to run as is (see [Recovery hints](#recovery-hints)) |
 | `escalation.target` | `pixel`, `foreground`, `page`, `session` |
 | `escalation.reason` | `route_unavailable`, `delivery_failed`, `effect_unconfirmed`, `suspected_noop`, `permission_required` |
+| `visual_verification` | optional typed before/after capture comparison: effect, dimensions/region, changed pixel counts/bounds, threshold, or `unknown` with `reason` |
+| `visual_verification.shape_match` | optional stroke-shape evidence: centerline sample coverage plus unexpected changed pixels outside the stroke tolerance mask |
+
+`screenshot_comparison` evidence and `visual_verification` are observational
+pixel facts. They can distinguish visible change from a likely no-op and, for
+stroke actions, missing centerline segments or ink outside the expected stroke
+tolerance. They do not prove application intent and never count as the
+readback/window-change evidence required for `confirmed`.
 
 The action-result tools are:
 

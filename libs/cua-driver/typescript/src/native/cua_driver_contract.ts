@@ -668,6 +668,71 @@ const FfiConverterTypeActionRoute = (() => {
 })();
 
 /**
+ * Shape-aware stroke evidence within a visual comparison. Coverage is
+ * sampled along the expected stroke centerlines; unexpected pixels are
+ * changed pixels outside the stroke tolerance mask. Values are integer
+ * counts/permille so the evidence remains exact and comparison-friendly.
+ */
+export type ActionVisualShapeMatch = {
+    expectedSamples: bigint,
+    coveredSamples: bigint,
+    coveragePermille: bigint,
+    unexpectedChangedPixels: bigint,
+    unexpectedPermille: bigint,
+    tolerancePx: number
+}
+
+/**
+ * Generated factory for {@link ActionVisualShapeMatch} record objects.
+ */
+export const ActionVisualShapeMatch = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ActionVisualShapeMatch, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ActionVisualShapeMatch>,
+    });
+})();
+
+const FfiConverterTypeActionVisualShapeMatch = (() => {
+    type TypeName = ActionVisualShapeMatch;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        read(from: RustBuffer): TypeName {
+            return {
+                expectedSamples: FfiConverterUInt64.read(from),
+                coveredSamples: FfiConverterUInt64.read(from),
+                coveragePermille: FfiConverterUInt64.read(from),
+                unexpectedChangedPixels: FfiConverterUInt64.read(from),
+                unexpectedPermille: FfiConverterUInt64.read(from),
+                tolerancePx: FfiConverterUInt32.read(from)
+            };
+        }
+        write(value: TypeName, into: RustBuffer): void {
+            FfiConverterUInt64.write(value.expectedSamples, into);
+            FfiConverterUInt64.write(value.coveredSamples, into);
+            FfiConverterUInt64.write(value.coveragePermille, into);
+            FfiConverterUInt64.write(value.unexpectedChangedPixels, into);
+            FfiConverterUInt64.write(value.unexpectedPermille, into);
+            FfiConverterUInt32.write(value.tolerancePx, into);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterUInt64.allocationSize(value.expectedSamples) +
+             FfiConverterUInt64.allocationSize(value.coveredSamples) +
+             FfiConverterUInt64.allocationSize(value.coveragePermille) +
+             FfiConverterUInt64.allocationSize(value.unexpectedChangedPixels) +
+             FfiConverterUInt64.allocationSize(value.unexpectedPermille) +
+             FfiConverterUInt32.allocationSize(value.tolerancePx);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
  * Machine-readable before/after pixel comparison for canvas-like actions.
  * This is observational evidence only: `changed` means pixels changed, not
  * that the caller's intended shape or application state was achieved.
@@ -686,6 +751,12 @@ export type ActionVisualVerification = {
     maxChannelDelta?: number,
     changedBounds?: ActionPixelRect,
     threshold?: number,
+    /**
+     * Optional shape-aware comparison against the action's expected stroke
+     * centerlines. Presence does not upgrade the semantic strength of the
+     * evidence; it only makes that evidence more specific.
+     */
+    shapeMatch?: ActionVisualShapeMatch,
     /**
      * Why the comparison is `unknown`, when it is.
      */
@@ -722,6 +793,7 @@ const FfiConverterTypeActionVisualVerification = (() => {
                 maxChannelDelta: FfiConverterOptionalUInt8.read(from),
                 changedBounds: FfiConverterOptionalTypeActionPixelRect.read(from),
                 threshold: FfiConverterOptionalUInt8.read(from),
+                shapeMatch: FfiConverterOptionalTypeActionVisualShapeMatch.read(from),
                 reason: FfiConverterOptionalString.read(from)
             };
         }
@@ -735,6 +807,7 @@ const FfiConverterTypeActionVisualVerification = (() => {
             FfiConverterOptionalUInt8.write(value.maxChannelDelta, into);
             FfiConverterOptionalTypeActionPixelRect.write(value.changedBounds, into);
             FfiConverterOptionalUInt8.write(value.threshold, into);
+            FfiConverterOptionalTypeActionVisualShapeMatch.write(value.shapeMatch, into);
             FfiConverterOptionalString.write(value.reason, into);
         }
         allocationSize(value: TypeName): number {
@@ -747,6 +820,7 @@ const FfiConverterTypeActionVisualVerification = (() => {
              FfiConverterOptionalUInt8.allocationSize(value.maxChannelDelta) +
              FfiConverterOptionalTypeActionPixelRect.allocationSize(value.changedBounds) +
              FfiConverterOptionalUInt8.allocationSize(value.threshold) +
+             FfiConverterOptionalTypeActionVisualShapeMatch.allocationSize(value.shapeMatch) +
              FfiConverterOptionalString.allocationSize(value.reason);
 
         }
@@ -7278,6 +7352,9 @@ const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64);
 // FfiConverter for number | undefined
 const FfiConverterOptionalUInt8 = new FfiConverterOptional(FfiConverterUInt8);
 
+// FfiConverter for ActionVisualShapeMatch | undefined
+const FfiConverterOptionalTypeActionVisualShapeMatch = new FfiConverterOptional(FfiConverterTypeActionVisualShapeMatch);
+
 // FfiConverter for ActionVisualVerification | undefined
 const FfiConverterOptionalTypeActionVisualVerification = new FfiConverterOptional(FfiConverterTypeActionVisualVerification);
 
@@ -7460,6 +7537,7 @@ export default Object.freeze({
     FfiConverterTypeActionResult,
     FfiConverterTypeActionRoute,
     FfiConverterTypeActionTarget,
+    FfiConverterTypeActionVisualShapeMatch,
     FfiConverterTypeActionVisualVerification,
     FfiConverterTypeAppInfo,
     FfiConverterTypeBoundsExpectation,

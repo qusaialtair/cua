@@ -443,6 +443,47 @@
                   "null"
                 ]
               },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
               "threshold": {
                 "format": "uint8",
                 "maximum": 255,
@@ -1078,6 +1119,47 @@
                   "top",
                   "right",
                   "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
                 ],
                 "type": [
                   "object",
@@ -2806,6 +2888,47 @@
                   "null"
                 ]
               },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
               "threshold": {
                 "format": "uint8",
                 "maximum": 255,
@@ -3244,6 +3367,47 @@
                   "top",
                   "right",
                   "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
                 ],
                 "type": [
                   "object",
@@ -4074,6 +4238,47 @@
                   "top",
                   "right",
                   "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
                 ],
                 "type": [
                   "object",
@@ -5026,6 +5231,47 @@
                   "null"
                 ]
               },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
               "threshold": {
                 "format": "uint8",
                 "maximum": 255,
@@ -5495,6 +5741,47 @@
                   "top",
                   "right",
                   "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
                 ],
                 "type": [
                   "object",
@@ -6414,6 +6701,47 @@
                   "null"
                 ]
               },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
               "threshold": {
                 "format": "uint8",
                 "maximum": 255,
@@ -7252,6 +7580,47 @@
                   "top",
                   "right",
                   "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "shape_match": {
+                "additionalProperties": false,
+                "properties": {
+                  "coverage_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "covered_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "expected_samples": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tolerance_px": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_changed_pixels": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unexpected_permille": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_samples",
+                  "covered_samples",
+                  "coverage_permille",
+                  "unexpected_changed_pixels",
+                  "unexpected_permille",
+                  "tolerance_px"
                 ],
                 "type": [
                   "object",

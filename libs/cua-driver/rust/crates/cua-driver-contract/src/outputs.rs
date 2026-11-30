@@ -755,6 +755,21 @@ pub struct ActionPixelRect {
     pub bottom: u32,
 }
 
+/// Shape-aware stroke evidence within a visual comparison. Coverage is
+/// sampled along the expected stroke centerlines; unexpected pixels are
+/// changed pixels outside the stroke tolerance mask. Values are integer
+/// counts/permille so the evidence remains exact and comparison-friendly.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct ActionVisualShapeMatch {
+    pub expected_samples: u64,
+    pub covered_samples: u64,
+    pub coverage_permille: u64,
+    pub unexpected_changed_pixels: u64,
+    pub unexpected_permille: u64,
+    pub tolerance_px: u32,
+}
+
 /// Machine-readable before/after pixel comparison for canvas-like actions.
 /// This is observational evidence only: `changed` means pixels changed, not
 /// that the caller's intended shape or application state was achieved.
@@ -780,6 +795,11 @@ pub struct ActionVisualVerification {
     pub changed_bounds: Option<ActionPixelRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u8>,
+    /// Optional shape-aware comparison against the action's expected stroke
+    /// centerlines. Presence does not upgrade the semantic strength of the
+    /// evidence; it only makes that evidence more specific.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_match: Option<ActionVisualShapeMatch>,
     /// Why the comparison is `unknown`, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1045,6 +1065,26 @@ mod tests {
             .expect("object variant")
     }
 
+    fn string_enum_values(schema: &Value) -> Vec<String> {
+        let mut values = Vec::new();
+        if let Some(items) = schema.get("enum").and_then(Value::as_array) {
+            values.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        if let Some(value) = schema.get("const").and_then(Value::as_str) {
+            values.push(value.to_owned());
+        }
+        for combinator in ["oneOf", "anyOf"] {
+            if let Some(variants) = schema.get(combinator).and_then(Value::as_array) {
+                for variant in variants {
+                    values.extend(string_enum_values(variant));
+                }
+            }
+        }
+        values.sort();
+        values.dedup();
+        values
+    }
+
     fn confirmed_result() -> ActionResult {
         ActionResult {
             effect: ActionEffect::Confirmed,
@@ -1064,6 +1104,7 @@ mod tests {
             next_call: None,
             fast_path: None,
             observe: None,
+            visual_verification: None,
         }
     }
 
@@ -1129,9 +1170,18 @@ mod tests {
                 "next_call",
                 "observe",
                 "route",
-                "summary"
+                "summary",
+                "visual_verification"
             ]
         );
+        let visual = object_variant(&properties["visual_verification"]);
+        assert_eq!(visual["additionalProperties"], false);
+        assert_eq!(
+            visual["properties"]["effect"]["enum"],
+            json!(["changed", "unchanged", "unknown"])
+        );
+        let shape = object_variant(&visual["properties"]["shape_match"]);
+        assert_eq!(shape["additionalProperties"], false);
         let observe = object_variant(&properties["observe"]);
         assert_eq!(observe["additionalProperties"], false);
         assert_eq!(
@@ -1195,8 +1245,8 @@ mod tests {
         assert_eq!(evidence["additionalProperties"], false);
         assert_eq!(evidence["required"], json!(["kind"]));
         assert_eq!(
-            evidence["properties"]["kind"]["enum"],
-            json!(["value_readback", "window_change"])
+            string_enum_values(&evidence["properties"]["kind"]),
+            vec!["screenshot_comparison", "value_readback", "window_change"]
         );
 
         let escalation = object_variant(&properties["escalation"]);
@@ -1347,6 +1397,70 @@ mod tests {
         assert_eq!(next_call["additionalProperties"], false);
         assert_eq!(next_call["required"], json!(["tool", "arguments"]));
         assert_eq!(next_call["properties"]["arguments"]["type"], "object");
+    }
+
+    #[test]
+    fn visual_shape_match_round_trips_as_closed_machine_readable_evidence() {
+        let wire = json!({
+            "effect": "unverifiable",
+            "route": "synthetic_events",
+            "visual_verification": {
+                "effect": "changed",
+                "width": 100,
+                "height": 80,
+                "region": {"left": 10, "top": 20, "right": 90, "bottom": 70},
+                "total_pixels": 4000,
+                "changed_pixels": 120,
+                "max_channel_delta": 255,
+                "changed_bounds": {"left": 20, "top": 30, "right": 60, "bottom": 50},
+                "threshold": 25,
+                "shape_match": {
+                    "expected_samples": 42,
+                    "covered_samples": 39,
+                    "coverage_permille": 929,
+                    "unexpected_changed_pixels": 2,
+                    "unexpected_permille": 1,
+                    "tolerance_px": 6
+                }
+            }
+        });
+        let result = serde_json::from_value::<ActionResult>(wire).expect("visual shape evidence");
+        let visual = result
+            .visual_verification
+            .as_ref()
+            .expect("visual verification");
+        let shape = visual.shape_match.as_ref().expect("shape match");
+        assert_eq!(shape.expected_samples, 42);
+        assert_eq!(shape.covered_samples, 39);
+        assert_eq!(shape.coverage_permille, 929);
+        assert_eq!(shape.unexpected_changed_pixels, 2);
+        assert_eq!(shape.tolerance_px, 6);
+        assert_eq!(result.validate_invariants(), Ok(()));
+
+        let serialized = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(
+            serialized["visual_verification"]["shape_match"]["coverage_permille"],
+            929
+        );
+        let mut extension = serialized.clone();
+        extension["visual_verification"]["shape_match"]["raw_mask"] = json!(true);
+        assert!(serde_json::from_value::<ActionResult>(extension).is_err());
+
+        let schema = ActionResult::output_schema();
+        let visual_schema = object_variant(&schema["properties"]["visual_verification"]);
+        let shape_schema = object_variant(&visual_schema["properties"]["shape_match"]);
+        assert_eq!(shape_schema["additionalProperties"], false);
+        assert_eq!(
+            shape_schema["required"],
+            json!([
+                "expected_samples",
+                "covered_samples",
+                "coverage_permille",
+                "unexpected_changed_pixels",
+                "unexpected_permille",
+                "tolerance_px"
+            ])
+        );
     }
 
     #[test]

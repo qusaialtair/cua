@@ -464,15 +464,26 @@ async fn pauses_between_steps_but_not_after_the_last() {
     assert_eq!(clicks.lock().unwrap().len(), 1, "first step did not run");
     tokio::time::advance(Duration::from_millis(119)).await;
     tokio::task::yield_now().await;
-    assert_eq!(clicks.lock().unwrap().len(), 1, "inter-step delay fired early");
+    assert_eq!(
+        clicks.lock().unwrap().len(),
+        1,
+        "inter-step delay fired early"
+    );
     tokio::time::advance(Duration::from_millis(1)).await;
-    for _ in 0..16 {
+    // Let the timer fire at its exact deadline, then move one millisecond
+    // beyond it. That tiny scheduler slack cannot hide a real post-batch
+    // delay, which would hold completion until 240 ms.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    for _ in 0..256 {
         if clicks.lock().unwrap().len() == 2 && task.is_finished() {
             break;
         }
         tokio::task::yield_now().await;
     }
-    assert!(task.is_finished(), "batch slept beyond the one inter-step delay");
+    assert!(
+        task.is_finished(),
+        "batch slept beyond the one inter-step delay"
+    );
     blocker.await.expect("clock inhibitor joins");
     let result = task.await.expect("batch task joins");
     assert_ne!(result.is_error, Some(true), "{}", text(&result));
