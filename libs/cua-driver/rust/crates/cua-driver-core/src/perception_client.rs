@@ -735,7 +735,7 @@ impl WarmWorker {
                 "params": {
                     "capture_id": capture_id,
                     "image": {
-                        "media_type": "image/png",
+                        "media_type": crate::image_utils::encoded_image_mime_type(png_bytes).unwrap_or("image/png"),
                         "width": width,
                         "height": height,
                         "byte_length": png_bytes.len(),

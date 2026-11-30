@@ -401,7 +401,7 @@ pub enum CaptureStoreError {
     InvalidBinding,
     #[error("capture target is invalid")]
     InvalidTarget,
-    #[error("encoded screenshot dimensions are invalid or do not match the PNG")]
+    #[error("encoded screenshot dimensions are invalid or do not match the image")]
     InvalidEncodedDimensions,
     #[error("native action dimensions are invalid")]
     InvalidNativeActionDimensions,
@@ -409,10 +409,10 @@ pub enum CaptureStoreError {
     InvalidTransform,
     #[error("screenshot-to-action transform is not finite across the encoded image extent")]
     InvalidTransformExtent,
-    #[error("capture bytes are not a valid PNG")]
-    InvalidPng,
-    #[error("PNG dimensions or decoded allocation exceed registry limits")]
-    PngDecodeLimitExceeded,
+    #[error("capture bytes are not a valid PNG or JPEG")]
+    InvalidImage,
+    #[error("image dimensions or decoded allocation exceed registry limits")]
+    ImageDecodeLimitExceeded,
     #[error("capture exceeds the registry byte limit")]
     CaptureTooLarge,
     #[error("capture id space is exhausted")]
@@ -449,6 +449,8 @@ struct CaptureRegistration {
 }
 
 pub struct CapturePublication {
+    /// Exact encoded observation bytes (PNG or JPEG). The field keeps its
+    /// original `png_bytes` name for API compatibility.
     pub png_bytes: Vec<u8>,
     pub target: CaptureTarget,
     pub encoded_dimensions: EncodedScreenshotDimensions,
@@ -655,11 +657,14 @@ impl CaptureRegistry {
         limits.max_image_width = Some(self.config.max_encoded_width);
         limits.max_image_height = Some(self.config.max_encoded_height);
         limits.max_alloc = Some(self.config.max_decoded_bytes);
-        let decoder = image::codecs::png::PngDecoder::with_limits(
-            Cursor::new(&registration.png_bytes),
-            limits,
-        )
-        .map_err(map_png_admission_error)?;
+        let format = match crate::image_utils::encoded_image_mime_type(&registration.png_bytes) {
+            Some("image/png") => image::ImageFormat::Png,
+            Some("image/jpeg") => image::ImageFormat::Jpeg,
+            _ => return Err(CaptureStoreError::InvalidImage),
+        };
+        let mut reader = image::ImageReader::with_format(Cursor::new(&registration.png_bytes), format);
+        reader.limits(limits);
+        let decoder = reader.into_decoder().map_err(map_image_admission_error)?;
         let decoded_dimensions = decoder.dimensions();
         if decoded_dimensions
             != (
@@ -670,12 +675,12 @@ impl CaptureRegistry {
             return Err(CaptureStoreError::InvalidEncodedDimensions);
         }
         if decoder.total_bytes() > self.config.max_decoded_bytes {
-            return Err(CaptureStoreError::PngDecodeLimitExceeded);
+            return Err(CaptureStoreError::ImageDecodeLimitExceeded);
         }
         registration
             .screenshot_to_action
             .validate_extent(registration.encoded_dimensions)?;
-        image::DynamicImage::from_decoder(decoder).map_err(map_png_admission_error)?;
+        image::DynamicImage::from_decoder(decoder).map_err(map_image_admission_error)?;
         let png_bytes: Arc<[u8]> = registration.png_bytes.into();
         let byte_len = png_bytes.len();
         let digest = ContentDigest(Sha256::digest(&png_bytes).into());
@@ -1130,11 +1135,11 @@ impl Drop for CaptureService {
     }
 }
 
-fn map_png_admission_error(error: image::ImageError) -> CaptureStoreError {
+fn map_image_admission_error(error: image::ImageError) -> CaptureStoreError {
     if matches!(error, image::ImageError::Limits(_)) {
-        CaptureStoreError::PngDecodeLimitExceeded
+        CaptureStoreError::ImageDecodeLimitExceeded
     } else {
-        CaptureStoreError::InvalidPng
+        CaptureStoreError::InvalidImage
     }
 }
 
@@ -1293,7 +1298,7 @@ mod tests {
                 "session-a",
                 1
             )),
-            Err(CaptureStoreError::InvalidPng)
+            Err(CaptureStoreError::InvalidImage)
         );
         assert_eq!(
             service.publish(publication(png(3, 2, 1), target, "session-a", 1)),
@@ -1319,6 +1324,30 @@ mod tests {
     }
 
     #[test]
+    fn stores_jpeg_capture_bytes_and_validates_their_dimensions() {
+        let service = CaptureService::new(config(4, 10_000)).unwrap();
+        let target = CaptureTarget::PrimaryDesktop;
+        let jpeg = crate::image_utils::png_bytes_to_jpeg(&png(2, 2, 1), 85).unwrap();
+        assert_eq!(
+            crate::image_utils::encoded_image_mime_type(&jpeg),
+            Some("image/jpeg")
+        );
+        let id = service
+            .publish(publication(jpeg.clone(), target.clone(), "session-a", 1))
+            .unwrap();
+        let stored = service
+            .read_for_perception(id, &binding(1, "session-a", 1))
+            .unwrap();
+        assert_eq!(stored.png_bytes().as_ref(), jpeg.as_slice());
+
+        let mismatched = crate::image_utils::png_bytes_to_jpeg(&png(3, 2, 1), 85).unwrap();
+        assert_eq!(
+            service.publish(publication(mismatched, target, "session-a", 1)),
+            Err(CaptureStoreError::InvalidEncodedDimensions)
+        );
+    }
+
+    #[test]
     fn rejects_pngs_before_decode_when_dimensions_or_allocation_exceed_limits() {
         let bytes = png(2, 2, 1);
         let target = CaptureTarget::PrimaryDesktop;
@@ -1328,7 +1357,7 @@ mod tests {
         let service = CaptureService::new(dimension_config).unwrap();
         assert_eq!(
             service.publish(publication(bytes.clone(), target.clone(), "session-a", 1)),
-            Err(CaptureStoreError::PngDecodeLimitExceeded)
+            Err(CaptureStoreError::ImageDecodeLimitExceeded)
         );
 
         let mut allocation_config = config(2, 10_000);
@@ -1336,7 +1365,7 @@ mod tests {
         let service = CaptureService::new(allocation_config).unwrap();
         assert_eq!(
             service.publish(publication(bytes, target, "session-a", 1)),
-            Err(CaptureStoreError::PngDecodeLimitExceeded)
+            Err(CaptureStoreError::ImageDecodeLimitExceeded)
         );
     }
 

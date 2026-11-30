@@ -458,7 +458,9 @@ impl Tool for GetWindowStateTool {
                 "capture_mode": cua_driver_core::capture_mode::capture_mode_schema(),
                 "include_accessibility_tree":{"type":"boolean","description":"Default true — walk the UIA tree and return it (per `tree_format`) alongside the screenshot. Set false to SKIP the UIA walk entirely and return just the screenshot plus window metadata (window_bounds, app_name, window_title) — the capture-only path for a live window preview / picture-in-picture. Mirrors include_screenshot. Setting BOTH include_accessibility_tree:false AND include_screenshot:false is an error (nothing to return)."},
                 "include_screenshot":{"type":"boolean","description":"Default true — returns a grounding screenshot alongside the tree. Set false to skip the grab and return tree only (the cheap path for re-indexing before an element ax action)."},
-                "screenshot_out_file":{"type":"string","description":"When set, write the PNG to this file path instead of embedding base64 in the response. The structured output will contain `screenshot_file_path` instead."},
+                "screenshot_out_file":{"type":"string","description":"When set, write the image to this file path instead of embedding base64 in the response. The structured output will contain `screenshot_file_path` instead."},
+                "format":{"type":"string","enum":["png","jpeg"],"description":"Screenshot encoding. Default png. `jpeg` is smaller for vision transport; geometry, capture_id, and pixel coordinates are unchanged."},
+                "quality":{"type":"integer","minimum":1,"maximum":95,"description":"JPEG quality, default 85. Applies only with format:\"jpeg\"."},
                 "query":{"type":"string","description":"Optional case-insensitive substring; `a|b` matches either. Projects both tree_markdown and structured elements to matches plus ancestors while preserving original indices. Compare total_element_count with returned_element_count; elements_complete continues to describe the underlying unprojected walk. A query that matches nothing says `0 of N elements match`."},
                 "detail":{"type":"string","enum":["full","skeleton"],"description":"Response detail. `full` is the default. `skeleton` renders only the first skeleton_depth levels (default 3), annotating each cut container with children_count, descendant_count, and an opaque drill ref. Unlike max_depth this does not pretend the deeper tree was absent: counts make the elision explicit. Cannot be combined with query."},
                 "skeleton_depth":{"type":"integer","minimum":1,"maximum":10,"description":"Rendered depth for detail:skeleton or drill (default 3, maximum 10). This is a response projection, not a UIA walk bound; use max_depth to bound the walk itself."},
@@ -571,6 +573,12 @@ impl Tool for GetWindowStateTool {
         // time: an element ax action (element_index) or an element px action (x,y).
         // We don't read the arg; it stays in the schema only so old callers don't
         // trip additionalProperties:false.
+        let screenshot_encoding = match cua_driver_core::image_utils::ScreenshotEncoding::from_args(
+            "format", args.get("format"), "quality", args.get("quality"),
+        ) {
+            Ok(encoding) => encoding,
+            Err(message) => return ToolResult::error(message),
+        };
         let view = match cua_driver_core::window_state_view::ViewOptions::from_args(&args) {
             Ok(view) => view,
             Err(refusal) => return refusal,
@@ -716,24 +724,23 @@ impl Tool for GetWindowStateTool {
             // The previous `Err(_) => None` silently dropped the error and
             // upstream agents saw an empty response with no signal.
             let (screenshot, screenshot_err) = if do_shot {
-                match crate::capture::screenshot_window_bytes(hwnd) {
-                    Ok(raw) => {
-                        let (native_w, native_h) = crate::capture::png_dimensions_pub(&raw)?;
-                        let png = crate::capture::resize_png_if_needed(&raw, max_dim)?;
-                        let (w, h) = crate::capture::png_dimensions_pub(&png)?;
+                match crate::capture::screenshot_window_captured_image(hwnd) {
+                    Ok(image) => {
+                        let (native_w, native_h) = image.dimensions()?;
+                        let (delivered, w, h) = image.encode(max_dim, screenshot_encoding)?;
                         // `screenshot_out_file` set (any mode) → write to disk and
                         // surface the path, never embed bytes. Otherwise (vision,
                         // no out_file) → embed base64.
                         if let Some(ref path) = out_file {
-                            std::fs::write(path, &png)?;
+                            std::fs::write(path, &delivered)?;
                             (
-                                Some((None, Some(path.clone()), w, h, native_w, native_h, png)),
+                                Some((None, Some(path.clone()), w, h, native_w, native_h, delivered)),
                                 None,
                             )
                         } else {
                             use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
                             (
-                                Some((Some(B64.encode(&png)), None, w, h, native_w, native_h, png)),
+                                Some((Some(B64.encode(&delivered)), None, w, h, native_w, native_h, delivered)),
                                 None,
                             )
                         }
@@ -1088,7 +1095,10 @@ impl Tool for GetWindowStateTool {
                     // part when the image went to disk so the response is never
                     // empty on the capture-only path (which has no tree markdown).
                     if let Some(b64) = b64_opt {
-                        content.push(cua_driver_core::protocol::Content::image_png(b64));
+                        content.push(match screenshot_encoding {
+                            cua_driver_core::image_utils::ScreenshotEncoding::Png => cua_driver_core::protocol::Content::image_png(b64),
+                            cua_driver_core::image_utils::ScreenshotEncoding::Jpeg { .. } => cua_driver_core::protocol::Content::image_jpeg(b64),
+                        });
                     } else if let Some(fp) = &file_path {
                         content.push(cua_driver_core::protocol::Content::text(format!(
                             "window_id={hwnd} pid={pid} size={w}x{h} screenshot written to {fp}"
@@ -1099,7 +1109,7 @@ impl Tool for GetWindowStateTool {
                     // Surface 7: mirror the MCP image part's `mimeType` onto
                     // the structured payload so consumers don't have to sniff
                     // magic bytes off the base64 to know the format.
-                    structured["screenshot_mime_type"] = json!("image/png");
+                    structured["screenshot_mime_type"] = json!(screenshot_encoding.mime_type());
                     if let Some(capture_id) = capture_id {
                         structured["capture_id"] = json!(capture_id);
                     }

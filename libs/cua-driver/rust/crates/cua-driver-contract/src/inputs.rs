@@ -602,6 +602,24 @@ pub struct GetDesktopStateInput {
     #[schemars(schema_with = "nonnegative_integer_schema")]
     #[uniffi(default = None)]
     pub max_image_dimension: Option<u32>,
+    /// Screenshot encoding: `png` (default) or `jpeg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "screenshot_format_schema")]
+    #[uniffi(default = None)]
+    pub format: Option<String>,
+    /// JPEG quality, 1 through 95. Applies only with format `jpeg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "jpeg_quality_schema")]
+    #[uniffi(default = None)]
+    pub quality: Option<u32>,
+}
+
+fn screenshot_format_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type":"string", "enum":["png","jpeg"]})
+}
+
+fn jpeg_quality_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type":"integer", "minimum":1, "maximum":95})
 }
 
 fn nonnegative_integer_schema(_: &mut SchemaGenerator) -> Schema {
@@ -610,6 +628,23 @@ fn nonnegative_integer_schema(_: &mut SchemaGenerator) -> Schema {
 
 impl ToolInput for GetDesktopStateInput {
     const TOOL_NAME: &'static str = "get_desktop_state";
+
+    fn validate(&self) -> Result<(), String> {
+        if self
+            .format
+            .as_deref()
+            .is_some_and(|format| !matches!(format, "png" | "jpeg"))
+        {
+            return Err("format must be png or jpeg".into());
+        }
+        if self.quality.is_some_and(|quality| !(1..=95).contains(&quality)) {
+            return Err("quality must be between 1 and 95".into());
+        }
+        if self.quality.is_some() && self.format.as_deref() != Some("jpeg") {
+            return Err("quality applies only with format jpeg".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]

@@ -47,7 +47,9 @@ impl Tool for GetDesktopStateTool {
                 "type": "object",
                 "properties": {
                     "session": cua_driver_core::tool_schema::session_schema(),
-                    "screenshot_out_file": { "type": "string", "description": "Write PNG here instead of base64." },
+                    "screenshot_out_file": { "type": "string", "description": "Write the image here instead of base64." },
+                    "format": { "type": "string", "enum": ["png", "jpeg"], "description": "Screenshot encoding. Default png; jpeg is smaller for vision transport." },
+                    "quality": { "type": "integer", "minimum": 1, "maximum": 95, "description": "JPEG quality, default 85. Applies only with format jpeg." },
                     "max_image_dimension": cua_driver_core::tool_schema::desktop_max_image_dimension_schema()
                 },
                 "additionalProperties": false
@@ -65,6 +67,12 @@ impl Tool for GetDesktopStateTool {
         };
         let screenshot_out_file = input.screenshot_out_file;
         let max_image_dimension = input.max_image_dimension.filter(|cap| *cap > 0);
+        let screenshot_encoding = match cua_driver_core::image_utils::ScreenshotEncoding::from_args(
+            "format", binding_args.get("format"), "quality", binding_args.get("quality"),
+        ) {
+            Ok(encoding) => encoding,
+            Err(message) => return ToolResult::error(message),
+        };
 
         // True screen geometry in physical pixels (same space as the capture).
         let (screen_width, screen_height) = physical_screen_size();
@@ -77,23 +85,18 @@ impl Tool for GetDesktopStateTool {
                 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
                 // The agent reads this image, so the Driver's own cursor and
                 // session pill must not sit over the controls it is reading.
-                let (png, overlay_capture) =
-                    crate::capture::screenshot_display_bytes_excluding_overlay()?;
-                let full = crate::capture::png_dimensions_pub(&png)?;
+                let (image, overlay_capture) =
+                    crate::capture::screenshot_display_image_excluding_overlay()?;
+                let full = image.dimensions()?;
                 // Opt-in cap; later desktop-scope pixels from the capped
                 // image are mapped back at dispatch and by its capture_id.
-                let png = match max_image_dimension {
-                    Some(cap) if full.0.max(full.1) > cap => {
-                        crate::capture::resize_png_if_needed(&png, cap)?
-                    }
-                    _ => png,
-                };
-                let (w, h) = crate::capture::png_dimensions_pub(&png)?;
+                let (delivered, w, h) =
+                    image.encode(max_image_dimension.unwrap_or(0), screenshot_encoding)?;
                 if let Some(ref path) = out_file {
-                    std::fs::write(path, &png)?;
-                    Ok((None, Some(path.clone()), w, h, png, full, overlay_capture))
+                    std::fs::write(path, &delivered)?;
+                    Ok((None, Some(path.clone()), w, h, delivered, full, overlay_capture))
                 } else {
-                    Ok((Some(BASE64.encode(&png)), None, w, h, png, full, overlay_capture))
+                    Ok((Some(BASE64.encode(&delivered)), None, w, h, delivered, full, overlay_capture))
                 }
             },
         )
@@ -115,7 +118,10 @@ impl Tool for GetDesktopStateTool {
 
         let mut content: Vec<Content> = Vec::new();
         if let Some(b64) = b64_opt {
-            content.push(Content::image_png(b64));
+            content.push(match screenshot_encoding {
+                cua_driver_core::image_utils::ScreenshotEncoding::Png => Content::image_png(b64),
+                cua_driver_core::image_utils::ScreenshotEncoding::Jpeg { .. } => Content::image_jpeg(b64),
+            });
         }
         let mut summary = format!(
             "desktop screenshot {screenshot_width}x{screenshot_height} px \
@@ -135,7 +141,7 @@ impl Tool for GetDesktopStateTool {
                 let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem();
                 if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 }
             },
-            "screenshot_mime_type": "image/png",
+            "screenshot_mime_type": screenshot_encoding.mime_type(),
             "agent_overlay_capture": overlay_capture,
         });
         if full_size != (screenshot_width, screenshot_height) {

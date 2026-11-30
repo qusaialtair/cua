@@ -40,7 +40,7 @@ fn confidence_schema(_: &mut SchemaGenerator) -> Schema {
 }
 
 fn png_mime_schema(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({ "const": "image/png" })
+    json_schema!({ "enum": ["image/png", "image/jpeg"] })
 }
 
 fn primary_display_schema(_: &mut SchemaGenerator) -> Schema {
@@ -459,7 +459,7 @@ impl std::fmt::Display for VisualContractValidationError {
             }
             Self::EmptyScreenshotReference => "screenshot reference must not be empty",
             Self::InvalidScreenshotDimensions => "screenshot dimensions must be positive",
-            Self::UnsupportedScreenshotMimeType => "screenshot mime_type must be image/png",
+            Self::UnsupportedScreenshotMimeType => "screenshot mime_type must be image/png or image/jpeg",
             Self::InvalidScreenshotDigest => "screenshot sha256 must be a 64-character hex digest",
             Self::InvalidCaptureMetadata => "optional capture metadata must not be empty",
             Self::InvalidCoordinateSpace => {
@@ -509,7 +509,7 @@ impl VisualScreenshotReference {
         if self.width == 0 || self.height == 0 {
             return Err(VisualContractValidationError::InvalidScreenshotDimensions);
         }
-        if self.mime_type != "image/png" {
+        if !matches!(self.mime_type.as_str(), "image/png" | "image/jpeg") {
             return Err(VisualContractValidationError::UnsupportedScreenshotMimeType);
         }
         if self.sha256.as_ref().is_some_and(|digest| {

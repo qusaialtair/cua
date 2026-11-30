@@ -442,10 +442,15 @@ fn capture_provenance(
         capture_id: capture.id().to_string(),
         source,
         screenshot: VisualScreenshotReference {
-            reference: format!("png-sha256:{digest}"),
+            reference: format!("{}-sha256:{digest}", match crate::image_utils::encoded_image_mime_type(&capture.png_bytes()) {
+                Some("image/jpeg") => "jpeg",
+                _ => "png",
+            }),
             width: dimensions.width(),
             height: dimensions.height(),
-            mime_type: "image/png".into(),
+            mime_type: crate::image_utils::encoded_image_mime_type(&capture.png_bytes())
+                .unwrap_or("image/png")
+                .into(),
             sha256: Some(digest),
         },
         action_coordinate_space,

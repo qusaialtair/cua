@@ -23,6 +23,14 @@ fn nonnegative_integer_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type":"integer", "minimum":0})
 }
 
+fn screenshot_format_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type":"string", "enum":["png","jpeg"]})
+}
+
+fn jpeg_quality_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type":"integer", "minimum":1, "maximum":95})
+}
+
 fn nullable_pid_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type":["integer","null"], "minimum":0, "maximum":4294967295_u64})
 }
@@ -97,6 +105,16 @@ pub struct GetWindowStateInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "nonnegative_integer_schema")]
     pub max_image_dimension: Option<u32>,
+    /// Screenshot encoding: `png` (default) or `jpeg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "screenshot_format_schema")]
+    #[uniffi(default = None)]
+    pub format: Option<String>,
+    /// JPEG quality, 1 through 95. Applies only with format `jpeg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "jpeg_quality_schema")]
+    #[uniffi(default = None)]
+    pub quality: Option<u32>,
     /// Wall-clock budget for the accessibility walk in milliseconds
     /// (default 1000 on every platform). A walk that runs out returns a
     /// partial tree flagged `truncated` rather than failing.
@@ -208,6 +226,19 @@ impl ToolInput for GetWindowStateInput {
         }
         if self.detail.as_deref() == Some("skeleton") && self.query.is_some() {
             return Err("detail skeleton cannot be combined with query".into());
+        }
+        if self
+            .format
+            .as_deref()
+            .is_some_and(|format| !matches!(format, "png" | "jpeg"))
+        {
+            return Err("format must be png or jpeg".into());
+        }
+        if self.quality.is_some_and(|quality| !(1..=95).contains(&quality)) {
+            return Err("quality must be between 1 and 95".into());
+        }
+        if self.quality.is_some() && self.format.as_deref() != Some("jpeg") {
+            return Err("quality applies only with format jpeg".into());
         }
         Ok(())
     }
@@ -591,6 +622,28 @@ mod tests {
         .unwrap();
         native_resolution.validate().unwrap();
         assert_eq!(ListAppsInput::input_schema()["properties"], json!({}));
+    }
+
+    #[test]
+    fn screenshot_format_and_quality_are_validated() {
+        let jpeg: GetWindowStateInput = serde_json::from_value(json!({
+            "pid": 7, "window_id": 9, "format": "jpeg", "quality": 80
+        }))
+        .unwrap();
+        jpeg.validate().unwrap();
+        assert!(GetWindowStateInput::input_schema()["properties"]["format"].is_object());
+        for extra in [
+            json!({"format":"webp"}),
+            json!({"format":"jpeg","quality":0}),
+            json!({"format":"jpeg","quality":96}),
+            json!({"format":"png","quality":80}),
+            json!({"quality":80}),
+        ] {
+            let mut value = json!({"pid":7,"window_id":9});
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let input: GetWindowStateInput = serde_json::from_value(value).unwrap();
+            assert!(input.validate().is_err(), "{extra}");
+        }
     }
 
     #[test]

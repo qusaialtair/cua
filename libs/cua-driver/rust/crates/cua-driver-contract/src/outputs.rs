@@ -547,8 +547,8 @@ impl AgentOverlayCapture {
 
 impl ToolOutput for DesktopStateOutput {
     fn validate(&self) -> Result<(), String> {
-        if self.screenshot_mime_type != "image/png" {
-            return Err("screenshot_mime_type must be image/png".into());
+        if !matches!(self.screenshot_mime_type.as_str(), "image/png" | "image/jpeg") {
+            return Err("screenshot_mime_type must be image/png or image/jpeg".into());
         }
         match &self.agent_overlay_capture {
             Some(report) => report.validate(),
@@ -558,7 +558,7 @@ impl ToolOutput for DesktopStateOutput {
 }
 
 fn png_mime_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "const": "image/png" })
+    schemars::json_schema!({ "enum": ["image/png", "image/jpeg"] })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]

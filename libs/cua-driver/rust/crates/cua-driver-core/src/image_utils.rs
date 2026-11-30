@@ -52,6 +52,18 @@ pub fn png_bytes_to_jpeg(png_bytes: &[u8], quality: u8) -> Result<Vec<u8>> {
     Ok(jpeg_bytes)
 }
 
+
+/// MIME type of an encoded PNG or JPEG image, identified by magic bytes.
+pub fn encoded_image_mime_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
+        Some("image/jpeg")
+    } else {
+        None
+    }
+}
+
 // ── Screenshot encoding ───────────────────────────────────────────────────
 
 /// Default JPEG quality for a screenshot requested as `jpeg`.
@@ -138,6 +150,9 @@ pub struct RgbaFrame {
 pub enum CapturedImage {
     Png(Vec<u8>),
     Rgba(RgbaFrame),
+    /// Windows capture backends produce BGRA; keep channel order zero-copy
+    /// until the single final encode step.
+    Bgra(RgbaFrame),
 }
 
 impl CapturedImage {
@@ -145,7 +160,7 @@ impl CapturedImage {
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Png(bytes) => bytes.is_empty(),
-            Self::Rgba(frame) => frame.rgba.is_empty(),
+            Self::Rgba(frame) | Self::Bgra(frame) => frame.rgba.is_empty(),
         }
     }
 
@@ -153,7 +168,7 @@ impl CapturedImage {
     pub fn dimensions(&self) -> Result<(u32, u32)> {
         match self {
             Self::Png(bytes) => png_dimensions(bytes),
-            Self::Rgba(frame) => Ok((frame.width, frame.height)),
+            Self::Rgba(frame) | Self::Bgra(frame) => Ok((frame.width, frame.height)),
         }
     }
 
@@ -162,6 +177,7 @@ impl CapturedImage {
         match self {
             Self::Png(bytes) => Ok(bytes),
             Self::Rgba(frame) => encode_rgba_to_png(&frame.rgba, frame.width, frame.height),
+            Self::Bgra(frame) => encode_bgra_to_png(&frame.rgba, frame.width, frame.height),
         }
     }
 
@@ -188,6 +204,17 @@ impl CapturedImage {
                 return Ok((out, w, h));
             }
             Self::Rgba(frame) => frame,
+            Self::Bgra(frame) => {
+                let mut rgba = frame.rgba;
+                for px in rgba.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                RgbaFrame {
+                    width: frame.width,
+                    height: frame.height,
+                    rgba,
+                }
+            }
         };
         if encoding == ScreenshotEncoding::Png && !needs_resize(w, h, max_dim) {
             return Ok((encode_rgba_to_png(&rgba, w, h)?, w, h));
@@ -558,6 +585,15 @@ mod tests {
             let decoded = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (150, 100));
         }
+    }
+
+    #[test]
+    fn encoded_image_mime_type_detects_png_and_jpeg_magic() {
+        let png = CapturedImage::Rgba(gradient_frame(2, 2)).into_png().unwrap();
+        let jpeg = png_bytes_to_jpeg(&png, 85).unwrap();
+        assert_eq!(encoded_image_mime_type(&png), Some("image/png"));
+        assert_eq!(encoded_image_mime_type(&jpeg), Some("image/jpeg"));
+        assert_eq!(encoded_image_mime_type(b"not an image"), None);
     }
 
     #[test]

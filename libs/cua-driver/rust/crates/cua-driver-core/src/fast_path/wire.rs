@@ -153,6 +153,13 @@ pub fn gray_from_captured(img: &crate::image_utils::CapturedImage) -> Option<Gra
         CapturedImage::Rgba(f) => {
             GrayImage::from_rgba(f.width as usize, f.height as usize, &f.rgba)
         }
+        CapturedImage::Bgra(f) => {
+            let mut rgba = f.rgba.clone();
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            GrayImage::from_rgba(f.width as usize, f.height as usize, &rgba)
+        }
         CapturedImage::Png(bytes) => {
             let decoded = image::load_from_memory(bytes).ok()?.to_luma8();
             let (w, h) = decoded.dimensions();

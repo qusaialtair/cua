@@ -4,8 +4,8 @@
 //! Window screenshot via PrintWindow + GDI BitBlt on Windows.
 //!
 //! `PW_RENDERFULLCONTENT` (0x2) renders the window contents even if it is
-//! occluded or off-screen for GDI-backed surfaces. The result is encoded as
-//! base64 PNG in memory.
+//! occluded or off-screen for GDI-backed surfaces. Capture pixels stay unencoded
+//! until the caller chooses PNG or JPEG and applies any resize once.
 //!
 //! ## UWP / DirectComposition fallback (CUA-542)
 //!
@@ -32,6 +32,7 @@
 
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use cua_driver_core::image_utils::{CapturedImage, RgbaFrame};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -40,6 +41,14 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Gdi::{GetWindowDC, ReleaseDC};
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2u32);
+
+fn bgra_capture(pixels: Vec<u8>, width: u32, height: u32) -> CapturedImage {
+    CapturedImage::Bgra(RgbaFrame {
+        width,
+        height,
+        rgba: pixels,
+    })
+}
 
 mod frame_geometry {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,7 +541,21 @@ pub fn screenshot_window_bytes(hwnd: u64) -> Result<Vec<u8>> {
 /// user / LLM should attach an explicit warning. See `target_is_obscured`
 /// for the sampling heuristic.
 pub fn screenshot_window_bytes_with_occlusion(hwnd: u64) -> Result<(Vec<u8>, bool)> {
-    screenshot_window_mapped(hwnd).map(|(png, occluded, _)| (png, occluded))
+    screenshot_window_mapped(hwnd)
+        .and_then(|(image, occluded, _)| Ok((image.into_png()?, occluded)))
+}
+
+/// Capture a window as unencoded pixels for callers that own the final
+/// resize/format encode. Falls back through the same mapped capture ladder
+/// as the PNG compatibility wrappers.
+pub fn screenshot_window_captured_image(hwnd: u64) -> Result<CapturedImage> {
+    let (image, occluded, _) = screenshot_window_mapped(hwnd)?;
+    if occluded {
+        bail!(
+            "cannot capture occluded window 0x{hwnd:x}: screen-region fallback                contains covering-window pixels. Call bring_to_front with this                window_id and take a fresh snapshot, or use get_desktop_state."
+        );
+    }
+    Ok(image)
 }
 
 /// Capture the final input point against the exact source frame. WGC frame
@@ -542,15 +565,16 @@ pub(crate) fn screenshot_window_click_target(
     screen_x: i32,
     screen_y: i32,
 ) -> Option<(Vec<u8>, f64, f64)> {
-    let (png, occluded, geometry) = screenshot_window_mapped(hwnd).ok()?;
+    let (image, occluded, geometry) = screenshot_window_mapped(hwnd).ok()?;
     if occluded {
         return None;
     }
+    let png = image.into_png().ok()?;
     let (x, y) = geometry?.local_point(screen_x, screen_y)?;
     Some((png, x, y))
 }
 
-fn screenshot_window_mapped(hwnd: u64) -> Result<(Vec<u8>, bool, Option<FrameGeometry>)> {
+fn screenshot_window_mapped(hwnd: u64) -> Result<(CapturedImage, bool, Option<FrameGeometry>)> {
     match unsafe { screenshot_window_bytes_with_occlusion_unsafe(hwnd) } {
         Ok(capture) => Ok(capture),
         Err(primary_error) => {
@@ -563,7 +587,7 @@ fn screenshot_window_mapped(hwnd: u64) -> Result<(Vec<u8>, bool, Option<FrameGeo
             // first fallback for this class of capture failure.
             match screenshot_window_via_wgc_checked(hwnd) {
                 Ok((pixels, width, height, geometry)) => Ok((
-                    cua_driver_core::image_utils::encode_bgra_to_png(&pixels, width, height)?,
+                    bgra_capture(pixels, width, height),
                     false,
                     Some(geometry),
                 )),
@@ -576,11 +600,7 @@ fn screenshot_window_mapped(hwnd: u64) -> Result<(Vec<u8>, bool, Option<FrameGeo
                     let occluded = unsafe { target_is_obscured(target) };
                     match unsafe { screenshot_via_screen_region(target) } {
                         Ok((pixels, width, height, geometry)) => Ok((
-                            cua_driver_core::image_utils::encode_bgra_to_png(
-                                &pixels,
-                                width as u32,
-                                height as u32,
-                            )?,
+                            bgra_capture(pixels, width as u32, height as u32),
                             occluded,
                             Some(geometry),
                         )),
@@ -611,7 +631,7 @@ pub fn screenshot_window(hwnd: u64) -> Result<(String, u32, u32)> {
 
 unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     hwnd: u64,
-) -> Result<(Vec<u8>, bool, Option<FrameGeometry>)> {
+) -> Result<(CapturedImage, bool, Option<FrameGeometry>)> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 
@@ -655,7 +675,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         match screenshot_window_via_wgc_checked(hwnd_raw) {
             Ok((pixels, w, h, geometry)) => {
                 return Ok((
-                    cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w, h)?,
+                    bgra_capture(pixels, w, h),
                     false, // WGC reads target's own pixels — never occluded by definition
                     Some(geometry),
                 ));
@@ -672,7 +692,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         match screenshot_via_screen_region(hwnd) {
             Ok((pixels, w, h, geometry)) => {
                 return Ok((
-                    cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w as u32, h as u32)?,
+                    bgra_capture(pixels, w as u32, h as u32),
                     occluded,
                     Some(geometry),
                 ));
@@ -830,7 +850,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         match screenshot_window_via_wgc_checked(hwnd_raw) {
             Ok((alt_pixels, w, h, geometry)) => {
                 return Ok((
-                    cua_driver_core::image_utils::encode_bgra_to_png(&alt_pixels, w, h)?,
+                    bgra_capture(alt_pixels, w, h),
                     false,
                     Some(geometry),
                 ));
@@ -847,11 +867,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         match screenshot_via_screen_region(hwnd) {
             Ok((alt_pixels, alt_w, alt_h, geometry)) => {
                 return Ok((
-                    cua_driver_core::image_utils::encode_bgra_to_png(
-                        &alt_pixels,
-                        alt_w as u32,
-                        alt_h as u32,
-                    )?,
+                    bgra_capture(alt_pixels, alt_w as u32, alt_h as u32),
                     occluded,
                     Some(geometry),
                 ));
@@ -865,8 +881,9 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
         }
     }
 
-    // BGRA → PNG via the shared `image_utils::encode_bgra_to_png`
-    // helper (extracted from this file 2026-05; was a hand-rolled
+    // Keep BGRA pixels unencoded here; the caller performs the single
+    // resize + PNG/JPEG encode. The previous PNG helper was extracted in 2026-05
+    // from a hand-rolled
     // uncompressed-PNG path that produced ~5x larger output. The
     // `image` crate's encoder is already a workspace dep so the
     // smaller output is free).
@@ -874,7 +891,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     // we return here is the target's pixels even when occluded — no
     // occluded warning needed on this path.
     Ok((
-        cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w as u32, h as u32)?,
+        bgra_capture(pixels, w as u32, h as u32),
         false,
         (!mostly_black).then_some(cropped_geometry),
     ))
@@ -896,6 +913,12 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
 
 /// Capture the primary display (full screen), returning raw PNG bytes.
 pub fn screenshot_display_bytes() -> Result<Vec<u8>> {
+    screenshot_display_captured_image()?.into_png()
+}
+
+/// Capture the primary display as unencoded pixels so the caller can resize
+/// and encode once in its requested format.
+pub fn screenshot_display_captured_image() -> Result<CapturedImage> {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
         // Under Per-Monitor V2 DPI awareness, GetSystemMetrics returns
@@ -967,7 +990,7 @@ pub fn screenshot_display_bytes() -> Result<Vec<u8>> {
         if ok != h {
             bail!("desktop capture: GetDIBits copied {ok} of {h} scanlines");
         }
-        cua_driver_core::image_utils::encode_bgra_to_png(&pixels, w as u32, h as u32)
+        Ok(bgra_capture(pixels, w as u32, h as u32))
     }
 }
 
@@ -977,9 +1000,19 @@ pub fn screenshot_display_bytes_excluding_overlay() -> Result<(
     Vec<u8>,
     cursor_overlay::capture_exclusion::AgentOverlayCapture,
 )> {
+    let (image, report) = screenshot_display_image_excluding_overlay()?;
+    Ok((image.into_png()?, report))
+}
+
+/// Capture the primary display without Driver overlay pixels, keeping the
+/// pixels unencoded for a single caller-selected final encode.
+pub fn screenshot_display_image_excluding_overlay() -> Result<(
+    CapturedImage,
+    cursor_overlay::capture_exclusion::AgentOverlayCapture,
+)> {
     use cursor_overlay::capture_exclusion::{capture_excluding_overlays, ResidualCheck};
     capture_excluding_overlays(&crate::overlay::CaptureExcluder, |_| {
-        Ok((screenshot_display_bytes()?, ResidualCheck::Clean))
+        Ok((screenshot_display_captured_image()?, ResidualCheck::Clean))
     })
 }
 
