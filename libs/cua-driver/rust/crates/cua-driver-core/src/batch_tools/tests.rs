@@ -432,21 +432,50 @@ async fn element_index_steps_pass_validation_and_reach_the_action() {
     assert_eq!(harness.last("click")["element_index"], 11);
 }
 
-// The paused clock moves only when the batch sleeps, so a slow runner cannot
-// push the elapsed time past the upper bound.
+// Drive the paused clock explicitly. A blocked spawn_blocking task inhibits
+// Tokio's otherwise-helpful auto-advance, so the assertions below observe the
+// batch at the exact virtual instant they intend.
 #[tokio::test(start_paused = true)]
 async fn pauses_between_steps_but_not_after_the_last() {
     let harness = Harness::new();
-    let started = tokio::time::Instant::now();
-    harness
-        .run(json!({"delay_ms": 120, "steps": [
-            {"tool": "click", "args": {"pid": 42}},
-            {"tool": "click", "args": {"pid": 42}},
-        ]}))
-        .await;
-    let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(120), "{elapsed:?}");
-    assert!(elapsed < Duration::from_millis(240), "{elapsed:?}");
+    let clicks = harness.calls["click"].clone();
+    let task = tokio::spawn(async move {
+        harness
+            .run(json!({"delay_ms": 120, "steps": [
+                {"tool": "click", "args": {"pid": 42}},
+                {"tool": "click", "args": {"pid": 42}},
+            ]}))
+            .await
+    });
+    let blocking_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = blocking_started.clone();
+    let blocker = tokio::task::spawn_blocking(move || {
+        started.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    for _ in 0..64 {
+        if blocking_started.load(std::sync::atomic::Ordering::SeqCst)
+            && clicks.lock().unwrap().len() == 1
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(clicks.lock().unwrap().len(), 1, "first step did not run");
+    tokio::time::advance(Duration::from_millis(119)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(clicks.lock().unwrap().len(), 1, "inter-step delay fired early");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    for _ in 0..16 {
+        if clicks.lock().unwrap().len() == 2 && task.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(task.is_finished(), "batch slept beyond the one inter-step delay");
+    blocker.await.expect("clock inhibitor joins");
+    let result = task.await.expect("batch task joins");
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
 }
 
 #[tokio::test]
