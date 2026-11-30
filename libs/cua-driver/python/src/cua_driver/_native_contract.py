@@ -1147,6 +1147,12 @@ class ActionEvidenceKind(enum.Enum):
 
     WINDOW_CHANGE = 1
 
+    SCREENSHOT_COMPARISON = 2
+    """
+    Pixel-level before/after capture comparison. This is evidence, not
+    confirmation: it never upgrades an action to `confirmed` by itself.
+"""
+
 
 
 class _UniffiFfiConverterTypeActionEvidenceKind(_UniffiConverterRustBuffer):
@@ -1157,6 +1163,8 @@ class _UniffiFfiConverterTypeActionEvidenceKind(_UniffiConverterRustBuffer):
             return ActionEvidenceKind.VALUE_READBACK
         if variant == 2:
             return ActionEvidenceKind.WINDOW_CHANGE
+        if variant == 3:
+            return ActionEvidenceKind.SCREENSHOT_COMPARISON
         raise InternalError("Raw enum value doesn't match any cases")
 
     @staticmethod
@@ -1164,6 +1172,8 @@ class _UniffiFfiConverterTypeActionEvidenceKind(_UniffiConverterRustBuffer):
         if value == ActionEvidenceKind.VALUE_READBACK:
             return
         if value == ActionEvidenceKind.WINDOW_CHANGE:
+            return
+        if value == ActionEvidenceKind.SCREENSHOT_COMPARISON:
             return
         raise ValueError(value)
 
@@ -1173,6 +1183,8 @@ class _UniffiFfiConverterTypeActionEvidenceKind(_UniffiConverterRustBuffer):
             buf.write_i32(1)
         if value == ActionEvidenceKind.WINDOW_CHANGE:
             buf.write_i32(2)
+        if value == ActionEvidenceKind.SCREENSHOT_COMPARISON:
+            buf.write_i32(3)
 
 
 
@@ -1399,6 +1411,57 @@ class _UniffiFfiConverterTypeActionObservation(_UniffiConverterRustBuffer):
         _UniffiFfiConverterBoolean.write(value.diff_truncated, buf)
         _UniffiFfiConverterBoolean.write(value.partial, buf)
         _UniffiFfiConverterOptionalString.write(value.reason, buf)
+
+@dataclass
+class ActionPixelRect:
+    """
+    A capture-pixel rectangle. `right` and `bottom` are exclusive.
+"""
+    def __init__(self, *, left:int, top:int, right:int, bottom:int):
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+
+
+
+
+    def __str__(self):
+        return "ActionPixelRect(left={}, top={}, right={}, bottom={})".format(self.left, self.top, self.right, self.bottom)
+    def __eq__(self, other):
+        if self.left != other.left:
+            return False
+        if self.top != other.top:
+            return False
+        if self.right != other.right:
+            return False
+        if self.bottom != other.bottom:
+            return False
+        return True
+
+class _UniffiFfiConverterTypeActionPixelRect(_UniffiConverterRustBuffer):
+    @staticmethod
+    def read(buf):
+        return ActionPixelRect(
+            left=_UniffiFfiConverterUInt32.read(buf),
+            top=_UniffiFfiConverterUInt32.read(buf),
+            right=_UniffiFfiConverterUInt32.read(buf),
+            bottom=_UniffiFfiConverterUInt32.read(buf),
+        )
+
+    @staticmethod
+    def check_lower(value):
+        _UniffiFfiConverterUInt32.check_lower(value.left)
+        _UniffiFfiConverterUInt32.check_lower(value.top)
+        _UniffiFfiConverterUInt32.check_lower(value.right)
+        _UniffiFfiConverterUInt32.check_lower(value.bottom)
+
+    @staticmethod
+    def write(value, buf):
+        _UniffiFfiConverterUInt32.write(value.left, buf)
+        _UniffiFfiConverterUInt32.write(value.top, buf)
+        _UniffiFfiConverterUInt32.write(value.right, buf)
+        _UniffiFfiConverterUInt32.write(value.bottom, buf)
 
 
 
@@ -1709,9 +1772,224 @@ class _UniffiFfiConverterOptionalTypeActionObservation(_UniffiConverterRustBuffe
         else:
             raise InternalError("Unexpected flag byte for optional type")
 
+class _UniffiFfiConverterOptionalTypeActionPixelRect(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        if value is not None:
+            _UniffiFfiConverterTypeActionPixelRect.check_lower(value)
+
+    @classmethod
+    def write(cls, value, buf):
+        if value is None:
+            buf.write_u8(0)
+            return
+
+        buf.write_u8(1)
+        _UniffiFfiConverterTypeActionPixelRect.write(value, buf)
+
+    @classmethod
+    def read(cls, buf):
+        flag = buf.read_u8()
+        if flag == 0:
+            return None
+        elif flag == 1:
+            return _UniffiFfiConverterTypeActionPixelRect.read(buf)
+        else:
+            raise InternalError("Unexpected flag byte for optional type")
+
+class _UniffiFfiConverterUInt64(_UniffiConverterPrimitiveInt):
+    CLASS_NAME = "u64"
+    VALUE_MIN = 0
+    VALUE_MAX = 2**64
+
+    @staticmethod
+    def read(buf):
+        return buf.read_u64()
+
+    @staticmethod
+    def write(value, buf):
+        buf.write_u64(value)
+
+class _UniffiFfiConverterOptionalUInt64(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        if value is not None:
+            _UniffiFfiConverterUInt64.check_lower(value)
+
+    @classmethod
+    def write(cls, value, buf):
+        if value is None:
+            buf.write_u8(0)
+            return
+
+        buf.write_u8(1)
+        _UniffiFfiConverterUInt64.write(value, buf)
+
+    @classmethod
+    def read(cls, buf):
+        flag = buf.read_u8()
+        if flag == 0:
+            return None
+        elif flag == 1:
+            return _UniffiFfiConverterUInt64.read(buf)
+        else:
+            raise InternalError("Unexpected flag byte for optional type")
+
+class _UniffiFfiConverterUInt8(_UniffiConverterPrimitiveInt):
+    CLASS_NAME = "u8"
+    VALUE_MIN = 0
+    VALUE_MAX = 2**8
+
+    @staticmethod
+    def read(buf):
+        return buf.read_u8()
+
+    @staticmethod
+    def write(value, buf):
+        buf.write_u8(value)
+
+class _UniffiFfiConverterOptionalUInt8(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        if value is not None:
+            _UniffiFfiConverterUInt8.check_lower(value)
+
+    @classmethod
+    def write(cls, value, buf):
+        if value is None:
+            buf.write_u8(0)
+            return
+
+        buf.write_u8(1)
+        _UniffiFfiConverterUInt8.write(value, buf)
+
+    @classmethod
+    def read(cls, buf):
+        flag = buf.read_u8()
+        if flag == 0:
+            return None
+        elif flag == 1:
+            return _UniffiFfiConverterUInt8.read(buf)
+        else:
+            raise InternalError("Unexpected flag byte for optional type")
+
+@dataclass
+class ActionVisualVerification:
+    """
+    Machine-readable before/after pixel comparison for canvas-like actions.
+    This is observational evidence only: `changed` means pixels changed, not
+    that the caller's intended shape or application state was achieved.
+"""
+    def __init__(self, *, effect:ActionObservationEffect, width:typing.Optional[int], height:typing.Optional[int], region:typing.Optional[ActionPixelRect], total_pixels:typing.Optional[int], changed_pixels:typing.Optional[int], max_channel_delta:typing.Optional[int], changed_bounds:typing.Optional[ActionPixelRect], threshold:typing.Optional[int], reason:typing.Optional[str]):
+        self.effect = effect
+        self.width = width
+        self.height = height
+        self.region = region
+        self.total_pixels = total_pixels
+        self.changed_pixels = changed_pixels
+        self.max_channel_delta = max_channel_delta
+        self.changed_bounds = changed_bounds
+        self.threshold = threshold
+        self.reason = reason
+
+
+
+
+    def __str__(self):
+        return "ActionVisualVerification(effect={}, width={}, height={}, region={}, total_pixels={}, changed_pixels={}, max_channel_delta={}, changed_bounds={}, threshold={}, reason={})".format(self.effect, self.width, self.height, self.region, self.total_pixels, self.changed_pixels, self.max_channel_delta, self.changed_bounds, self.threshold, self.reason)
+    def __eq__(self, other):
+        if self.effect != other.effect:
+            return False
+        if self.width != other.width:
+            return False
+        if self.height != other.height:
+            return False
+        if self.region != other.region:
+            return False
+        if self.total_pixels != other.total_pixels:
+            return False
+        if self.changed_pixels != other.changed_pixels:
+            return False
+        if self.max_channel_delta != other.max_channel_delta:
+            return False
+        if self.changed_bounds != other.changed_bounds:
+            return False
+        if self.threshold != other.threshold:
+            return False
+        if self.reason != other.reason:
+            return False
+        return True
+
+class _UniffiFfiConverterTypeActionVisualVerification(_UniffiConverterRustBuffer):
+    @staticmethod
+    def read(buf):
+        return ActionVisualVerification(
+            effect=_UniffiFfiConverterTypeActionObservationEffect.read(buf),
+            width=_UniffiFfiConverterOptionalUInt32.read(buf),
+            height=_UniffiFfiConverterOptionalUInt32.read(buf),
+            region=_UniffiFfiConverterOptionalTypeActionPixelRect.read(buf),
+            total_pixels=_UniffiFfiConverterOptionalUInt64.read(buf),
+            changed_pixels=_UniffiFfiConverterOptionalUInt64.read(buf),
+            max_channel_delta=_UniffiFfiConverterOptionalUInt8.read(buf),
+            changed_bounds=_UniffiFfiConverterOptionalTypeActionPixelRect.read(buf),
+            threshold=_UniffiFfiConverterOptionalUInt8.read(buf),
+            reason=_UniffiFfiConverterOptionalString.read(buf),
+        )
+
+    @staticmethod
+    def check_lower(value):
+        _UniffiFfiConverterTypeActionObservationEffect.check_lower(value.effect)
+        _UniffiFfiConverterOptionalUInt32.check_lower(value.width)
+        _UniffiFfiConverterOptionalUInt32.check_lower(value.height)
+        _UniffiFfiConverterOptionalTypeActionPixelRect.check_lower(value.region)
+        _UniffiFfiConverterOptionalUInt64.check_lower(value.total_pixels)
+        _UniffiFfiConverterOptionalUInt64.check_lower(value.changed_pixels)
+        _UniffiFfiConverterOptionalUInt8.check_lower(value.max_channel_delta)
+        _UniffiFfiConverterOptionalTypeActionPixelRect.check_lower(value.changed_bounds)
+        _UniffiFfiConverterOptionalUInt8.check_lower(value.threshold)
+        _UniffiFfiConverterOptionalString.check_lower(value.reason)
+
+    @staticmethod
+    def write(value, buf):
+        _UniffiFfiConverterTypeActionObservationEffect.write(value.effect, buf)
+        _UniffiFfiConverterOptionalUInt32.write(value.width, buf)
+        _UniffiFfiConverterOptionalUInt32.write(value.height, buf)
+        _UniffiFfiConverterOptionalTypeActionPixelRect.write(value.region, buf)
+        _UniffiFfiConverterOptionalUInt64.write(value.total_pixels, buf)
+        _UniffiFfiConverterOptionalUInt64.write(value.changed_pixels, buf)
+        _UniffiFfiConverterOptionalUInt8.write(value.max_channel_delta, buf)
+        _UniffiFfiConverterOptionalTypeActionPixelRect.write(value.changed_bounds, buf)
+        _UniffiFfiConverterOptionalUInt8.write(value.threshold, buf)
+        _UniffiFfiConverterOptionalString.write(value.reason, buf)
+
+class _UniffiFfiConverterOptionalTypeActionVisualVerification(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        if value is not None:
+            _UniffiFfiConverterTypeActionVisualVerification.check_lower(value)
+
+    @classmethod
+    def write(cls, value, buf):
+        if value is None:
+            buf.write_u8(0)
+            return
+
+        buf.write_u8(1)
+        _UniffiFfiConverterTypeActionVisualVerification.write(value, buf)
+
+    @classmethod
+    def read(cls, buf):
+        flag = buf.read_u8()
+        if flag == 0:
+            return None
+        elif flag == 1:
+            return _UniffiFfiConverterTypeActionVisualVerification.read(buf)
+        else:
+            raise InternalError("Unexpected flag byte for optional type")
+
 @dataclass
 class ActionResult:
-    def __init__(self, *, effect:ActionEffect, route:ActionRoute, delivery:typing.Optional[ActionDelivery], evidence:typing.Optional[typing.List[ActionEvidence]], escalation:typing.Optional[ActionEscalation], summary:typing.Optional[str], error:typing.Optional[ActionError], hint:typing.Optional[str], next_call:typing.Optional[ActionNextCall], fast_path:typing.Optional[str], observe:typing.Optional[ActionObservation]):
+    def __init__(self, *, effect:ActionEffect, route:ActionRoute, delivery:typing.Optional[ActionDelivery], evidence:typing.Optional[typing.List[ActionEvidence]], escalation:typing.Optional[ActionEscalation], summary:typing.Optional[str], error:typing.Optional[ActionError], hint:typing.Optional[str], next_call:typing.Optional[ActionNextCall], fast_path:typing.Optional[str], observe:typing.Optional[ActionObservation], visual_verification:typing.Optional[ActionVisualVerification]):
         self.effect = effect
         self.route = route
         self.delivery = delivery
@@ -1723,12 +2001,13 @@ class ActionResult:
         self.next_call = next_call
         self.fast_path = fast_path
         self.observe = observe
+        self.visual_verification = visual_verification
 
 
 
 
     def __str__(self):
-        return "ActionResult(effect={}, route={}, delivery={}, evidence={}, escalation={}, summary={}, error={}, hint={}, next_call={}, fast_path={}, observe={})".format(self.effect, self.route, self.delivery, self.evidence, self.escalation, self.summary, self.error, self.hint, self.next_call, self.fast_path, self.observe)
+        return "ActionResult(effect={}, route={}, delivery={}, evidence={}, escalation={}, summary={}, error={}, hint={}, next_call={}, fast_path={}, observe={}, visual_verification={})".format(self.effect, self.route, self.delivery, self.evidence, self.escalation, self.summary, self.error, self.hint, self.next_call, self.fast_path, self.observe, self.visual_verification)
     def __eq__(self, other):
         if self.effect != other.effect:
             return False
@@ -1752,6 +2031,8 @@ class ActionResult:
             return False
         if self.observe != other.observe:
             return False
+        if self.visual_verification != other.visual_verification:
+            return False
         return True
 
 class _UniffiFfiConverterTypeActionResult(_UniffiConverterRustBuffer):
@@ -1769,6 +2050,7 @@ class _UniffiFfiConverterTypeActionResult(_UniffiConverterRustBuffer):
             next_call=_UniffiFfiConverterOptionalTypeActionNextCall.read(buf),
             fast_path=_UniffiFfiConverterOptionalString.read(buf),
             observe=_UniffiFfiConverterOptionalTypeActionObservation.read(buf),
+            visual_verification=_UniffiFfiConverterOptionalTypeActionVisualVerification.read(buf),
         )
 
     @staticmethod
@@ -1784,6 +2066,7 @@ class _UniffiFfiConverterTypeActionResult(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeActionNextCall.check_lower(value.next_call)
         _UniffiFfiConverterOptionalString.check_lower(value.fast_path)
         _UniffiFfiConverterOptionalTypeActionObservation.check_lower(value.observe)
+        _UniffiFfiConverterOptionalTypeActionVisualVerification.check_lower(value.visual_verification)
 
     @staticmethod
     def write(value, buf):
@@ -1798,6 +2081,7 @@ class _UniffiFfiConverterTypeActionResult(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeActionNextCall.write(value.next_call, buf)
         _UniffiFfiConverterOptionalString.write(value.fast_path, buf)
         _UniffiFfiConverterOptionalTypeActionObservation.write(value.observe, buf)
+        _UniffiFfiConverterOptionalTypeActionVisualVerification.write(value.visual_verification, buf)
 
 @dataclass
 class AppInfo:
@@ -1958,19 +2242,6 @@ class _UniffiFfiConverterTypeBoundsExpectation(_UniffiConverterRustBuffer):
         _UniffiFfiConverterFloat64.write(value.width, buf)
         _UniffiFfiConverterFloat64.write(value.height, buf)
         _UniffiFfiConverterOptionalFloat64.write(value.tolerance_px, buf)
-
-class _UniffiFfiConverterUInt64(_UniffiConverterPrimitiveInt):
-    CLASS_NAME = "u64"
-    VALUE_MIN = 0
-    VALUE_MAX = 2**64
-
-    @staticmethod
-    def read(buf):
-        return buf.read_u64()
-
-    @staticmethod
-    def write(value, buf):
-        buf.write_u64(value)
 
 
 
@@ -3839,31 +4110,6 @@ class _UniffiFfiConverterOptionalTypeDesktopScope(_UniffiConverterRustBuffer):
         else:
             raise InternalError("Unexpected flag byte for optional type")
 
-class _UniffiFfiConverterOptionalUInt64(_UniffiConverterRustBuffer):
-    @classmethod
-    def check_lower(cls, value):
-        if value is not None:
-            _UniffiFfiConverterUInt64.check_lower(value)
-
-    @classmethod
-    def write(cls, value, buf):
-        if value is None:
-            buf.write_u8(0)
-            return
-
-        buf.write_u8(1)
-        _UniffiFfiConverterUInt64.write(value, buf)
-
-    @classmethod
-    def read(cls, buf):
-        flag = buf.read_u8()
-        if flag == 0:
-            return None
-        elif flag == 1:
-            return _UniffiFfiConverterUInt64.read(buf)
-        else:
-            raise InternalError("Unexpected flag byte for optional type")
-
 class _UniffiFfiConverterOptionalSequenceString(_UniffiConverterRustBuffer):
     @classmethod
     def check_lower(cls, value):
@@ -4418,25 +4664,37 @@ class _UniffiFfiConverterTypeGetCursorPositionInput(_UniffiConverterRustBuffer):
 
 @dataclass
 class GetDesktopStateInput:
-    def __init__(self, *, session:typing.Optional[str], screenshot_out_file:typing.Optional[str], max_image_dimension:typing.Optional[int] = _DEFAULT):
+    def __init__(self, *, session:typing.Optional[str], screenshot_out_file:typing.Optional[str], max_image_dimension:typing.Optional[int] = _DEFAULT, format:typing.Optional[str] = _DEFAULT, quality:typing.Optional[int] = _DEFAULT):
         self.session = session
         self.screenshot_out_file = screenshot_out_file
         if max_image_dimension is _DEFAULT:
             self.max_image_dimension = None
         else:
             self.max_image_dimension = max_image_dimension
+        if format is _DEFAULT:
+            self.format = None
+        else:
+            self.format = format
+        if quality is _DEFAULT:
+            self.quality = None
+        else:
+            self.quality = quality
 
 
 
 
     def __str__(self):
-        return "GetDesktopStateInput(session={}, screenshot_out_file={}, max_image_dimension={})".format(self.session, self.screenshot_out_file, self.max_image_dimension)
+        return "GetDesktopStateInput(session={}, screenshot_out_file={}, max_image_dimension={}, format={}, quality={})".format(self.session, self.screenshot_out_file, self.max_image_dimension, self.format, self.quality)
     def __eq__(self, other):
         if self.session != other.session:
             return False
         if self.screenshot_out_file != other.screenshot_out_file:
             return False
         if self.max_image_dimension != other.max_image_dimension:
+            return False
+        if self.format != other.format:
+            return False
+        if self.quality != other.quality:
             return False
         return True
 
@@ -4447,6 +4705,8 @@ class _UniffiFfiConverterTypeGetDesktopStateInput(_UniffiConverterRustBuffer):
             session=_UniffiFfiConverterOptionalString.read(buf),
             screenshot_out_file=_UniffiFfiConverterOptionalString.read(buf),
             max_image_dimension=_UniffiFfiConverterOptionalUInt32.read(buf),
+            format=_UniffiFfiConverterOptionalString.read(buf),
+            quality=_UniffiFfiConverterOptionalUInt32.read(buf),
         )
 
     @staticmethod
@@ -4454,12 +4714,16 @@ class _UniffiFfiConverterTypeGetDesktopStateInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.check_lower(value.session)
         _UniffiFfiConverterOptionalString.check_lower(value.screenshot_out_file)
         _UniffiFfiConverterOptionalUInt32.check_lower(value.max_image_dimension)
+        _UniffiFfiConverterOptionalString.check_lower(value.format)
+        _UniffiFfiConverterOptionalUInt32.check_lower(value.quality)
 
     @staticmethod
     def write(value, buf):
         _UniffiFfiConverterOptionalString.write(value.session, buf)
         _UniffiFfiConverterOptionalString.write(value.screenshot_out_file, buf)
         _UniffiFfiConverterOptionalUInt32.write(value.max_image_dimension, buf)
+        _UniffiFfiConverterOptionalString.write(value.format, buf)
+        _UniffiFfiConverterOptionalUInt32.write(value.quality, buf)
 
 @dataclass
 class GetScreenSizeInput:
@@ -4523,7 +4787,7 @@ class _UniffiFfiConverterTypeGetSessionInput(_UniffiConverterRustBuffer):
 
 @dataclass
 class GetWindowStateInput:
-    def __init__(self, *, pid:int, window_id:int, session:typing.Optional[str], query:typing.Optional[str], include_accessibility_tree:typing.Optional[bool], include_screenshot:typing.Optional[bool], screenshot_out_file:typing.Optional[str], max_elements:typing.Optional[int], max_depth:typing.Optional[int], max_dimension:typing.Optional[int], max_image_dimension:typing.Optional[int], timeout_ms:typing.Optional[int] = _DEFAULT, tree_format:typing.Optional[str] = _DEFAULT, since:typing.Optional[str] = _DEFAULT, verbose:typing.Optional[bool] = _DEFAULT, full_output:typing.Optional[bool] = _DEFAULT):
+    def __init__(self, *, pid:int, window_id:int, session:typing.Optional[str], query:typing.Optional[str], include_accessibility_tree:typing.Optional[bool], include_screenshot:typing.Optional[bool], screenshot_out_file:typing.Optional[str], max_elements:typing.Optional[int], max_depth:typing.Optional[int], max_dimension:typing.Optional[int], max_image_dimension:typing.Optional[int], format:typing.Optional[str] = _DEFAULT, quality:typing.Optional[int] = _DEFAULT, timeout_ms:typing.Optional[int] = _DEFAULT, tree_format:typing.Optional[str] = _DEFAULT, since:typing.Optional[str] = _DEFAULT, verbose:typing.Optional[bool] = _DEFAULT, full_output:typing.Optional[bool] = _DEFAULT, detail:typing.Optional[str] = _DEFAULT, skeleton_depth:typing.Optional[int] = _DEFAULT, drill:typing.Optional[str] = _DEFAULT):
         self.pid = pid
         self.window_id = window_id
         self.session = session
@@ -4535,6 +4799,14 @@ class GetWindowStateInput:
         self.max_depth = max_depth
         self.max_dimension = max_dimension
         self.max_image_dimension = max_image_dimension
+        if format is _DEFAULT:
+            self.format = None
+        else:
+            self.format = format
+        if quality is _DEFAULT:
+            self.quality = None
+        else:
+            self.quality = quality
         if timeout_ms is _DEFAULT:
             self.timeout_ms = None
         else:
@@ -4555,12 +4827,24 @@ class GetWindowStateInput:
             self.full_output = None
         else:
             self.full_output = full_output
+        if detail is _DEFAULT:
+            self.detail = None
+        else:
+            self.detail = detail
+        if skeleton_depth is _DEFAULT:
+            self.skeleton_depth = None
+        else:
+            self.skeleton_depth = skeleton_depth
+        if drill is _DEFAULT:
+            self.drill = None
+        else:
+            self.drill = drill
 
 
 
 
     def __str__(self):
-        return "GetWindowStateInput(pid={}, window_id={}, session={}, query={}, include_accessibility_tree={}, include_screenshot={}, screenshot_out_file={}, max_elements={}, max_depth={}, max_dimension={}, max_image_dimension={}, timeout_ms={}, tree_format={}, since={}, verbose={}, full_output={})".format(self.pid, self.window_id, self.session, self.query, self.include_accessibility_tree, self.include_screenshot, self.screenshot_out_file, self.max_elements, self.max_depth, self.max_dimension, self.max_image_dimension, self.timeout_ms, self.tree_format, self.since, self.verbose, self.full_output)
+        return "GetWindowStateInput(pid={}, window_id={}, session={}, query={}, include_accessibility_tree={}, include_screenshot={}, screenshot_out_file={}, max_elements={}, max_depth={}, max_dimension={}, max_image_dimension={}, format={}, quality={}, timeout_ms={}, tree_format={}, since={}, verbose={}, full_output={}, detail={}, skeleton_depth={}, drill={})".format(self.pid, self.window_id, self.session, self.query, self.include_accessibility_tree, self.include_screenshot, self.screenshot_out_file, self.max_elements, self.max_depth, self.max_dimension, self.max_image_dimension, self.format, self.quality, self.timeout_ms, self.tree_format, self.since, self.verbose, self.full_output, self.detail, self.skeleton_depth, self.drill)
     def __eq__(self, other):
         if self.pid != other.pid:
             return False
@@ -4584,6 +4868,10 @@ class GetWindowStateInput:
             return False
         if self.max_image_dimension != other.max_image_dimension:
             return False
+        if self.format != other.format:
+            return False
+        if self.quality != other.quality:
+            return False
         if self.timeout_ms != other.timeout_ms:
             return False
         if self.tree_format != other.tree_format:
@@ -4593,6 +4881,12 @@ class GetWindowStateInput:
         if self.verbose != other.verbose:
             return False
         if self.full_output != other.full_output:
+            return False
+        if self.detail != other.detail:
+            return False
+        if self.skeleton_depth != other.skeleton_depth:
+            return False
+        if self.drill != other.drill:
             return False
         return True
 
@@ -4611,11 +4905,16 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
             max_depth=_UniffiFfiConverterOptionalUInt32.read(buf),
             max_dimension=_UniffiFfiConverterOptionalUInt32.read(buf),
             max_image_dimension=_UniffiFfiConverterOptionalUInt32.read(buf),
+            format=_UniffiFfiConverterOptionalString.read(buf),
+            quality=_UniffiFfiConverterOptionalUInt32.read(buf),
             timeout_ms=_UniffiFfiConverterOptionalUInt32.read(buf),
             tree_format=_UniffiFfiConverterOptionalString.read(buf),
             since=_UniffiFfiConverterOptionalString.read(buf),
             verbose=_UniffiFfiConverterOptionalBoolean.read(buf),
             full_output=_UniffiFfiConverterOptionalBoolean.read(buf),
+            detail=_UniffiFfiConverterOptionalString.read(buf),
+            skeleton_depth=_UniffiFfiConverterOptionalUInt32.read(buf),
+            drill=_UniffiFfiConverterOptionalString.read(buf),
         )
 
     @staticmethod
@@ -4631,11 +4930,16 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalUInt32.check_lower(value.max_depth)
         _UniffiFfiConverterOptionalUInt32.check_lower(value.max_dimension)
         _UniffiFfiConverterOptionalUInt32.check_lower(value.max_image_dimension)
+        _UniffiFfiConverterOptionalString.check_lower(value.format)
+        _UniffiFfiConverterOptionalUInt32.check_lower(value.quality)
         _UniffiFfiConverterOptionalUInt32.check_lower(value.timeout_ms)
         _UniffiFfiConverterOptionalString.check_lower(value.tree_format)
         _UniffiFfiConverterOptionalString.check_lower(value.since)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.verbose)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.full_output)
+        _UniffiFfiConverterOptionalString.check_lower(value.detail)
+        _UniffiFfiConverterOptionalUInt32.check_lower(value.skeleton_depth)
+        _UniffiFfiConverterOptionalString.check_lower(value.drill)
 
     @staticmethod
     def write(value, buf):
@@ -4650,11 +4954,16 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalUInt32.write(value.max_depth, buf)
         _UniffiFfiConverterOptionalUInt32.write(value.max_dimension, buf)
         _UniffiFfiConverterOptionalUInt32.write(value.max_image_dimension, buf)
+        _UniffiFfiConverterOptionalString.write(value.format, buf)
+        _UniffiFfiConverterOptionalUInt32.write(value.quality, buf)
         _UniffiFfiConverterOptionalUInt32.write(value.timeout_ms, buf)
         _UniffiFfiConverterOptionalString.write(value.tree_format, buf)
         _UniffiFfiConverterOptionalString.write(value.since, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.verbose, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.full_output, buf)
+        _UniffiFfiConverterOptionalString.write(value.detail, buf)
+        _UniffiFfiConverterOptionalUInt32.write(value.skeleton_depth, buf)
+        _UniffiFfiConverterOptionalString.write(value.drill, buf)
 
 @dataclass
 class HotkeyInput:
@@ -9154,19 +9463,6 @@ class _UniffiFfiConverterTypePlatform(_UniffiConverterRustBuffer):
 
 
 
-class _UniffiFfiConverterUInt8(_UniffiConverterPrimitiveInt):
-    CLASS_NAME = "u8"
-    VALUE_MIN = 0
-    VALUE_MAX = 2**8
-
-    @staticmethod
-    def read(buf):
-        return buf.read_u8()
-
-    @staticmethod
-    def write(value, buf):
-        buf.write_u8(value)
-
 __all__ = [
     "InternalError",
     "ActionDeliveryMode",
@@ -9206,6 +9502,8 @@ __all__ = [
     "ActionEvidence",
     "ActionNextCall",
     "ActionObservation",
+    "ActionPixelRect",
+    "ActionVisualVerification",
     "ActionResult",
     "AppInfo",
     "BoundsExpectation",

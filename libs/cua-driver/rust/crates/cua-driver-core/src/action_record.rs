@@ -318,7 +318,9 @@ impl ActionExecutionRecord {
 
     pub fn validate(&self) -> Result<(), ActionRecordValidationError> {
         match self.effect {
-            ActionEffect::Confirmed if projected_evidence(&self.evidence).is_none() => {
+            ActionEffect::Confirmed
+                if projected_confirmation_evidence(&self.evidence).is_none() =>
+            {
                 Err(ActionRecordValidationError::ConfirmedRequiresEvidence)
             }
             ActionEffect::Partial
@@ -407,6 +409,9 @@ impl ActionExecutionRecord {
                             ProjectedEvidenceKind::WindowChange => {
                                 cua_driver_contract::ActionEvidenceKind::WindowChange
                             }
+                            ProjectedEvidenceKind::ScreenshotComparison => {
+                                cua_driver_contract::ActionEvidenceKind::ScreenshotComparison
+                            }
                         },
                     })
                     .collect()
@@ -478,6 +483,7 @@ impl ActionExecutionRecord {
             next_call: None,
             fast_path: None,
             observe: None,
+            visual_verification: None,
         })
     }
 
@@ -599,7 +605,9 @@ impl ActionExecutionRecord {
         if effect == ActionEffect::Partial && record.delivered_count.is_none() {
             return None;
         }
-        if effect == ActionEffect::Confirmed && projected_evidence(&record.evidence).is_none() {
+        if effect == ActionEffect::Confirmed
+            && projected_confirmation_evidence(&record.evidence).is_none()
+        {
             // A legacy string claiming "confirmed" without a trusted readback
             // is not enough to preserve that stronger statement.
             record.effect = ActionEffect::Unverifiable;
@@ -1057,8 +1065,8 @@ fn projected_evidence(evidence: &[ActionEvidence]) -> Option<Vec<ActionEvidenceP
                 EvidenceKind::BrowserReadback => ProjectedEvidenceKind::BrowserReadback,
                 EvidenceKind::ValueReadback => ProjectedEvidenceKind::ValueReadback,
                 EvidenceKind::WindowChange => ProjectedEvidenceKind::WindowChange,
+                EvidenceKind::ScreenshotComparison => ProjectedEvidenceKind::ScreenshotComparison,
                 EvidenceKind::NativeApiResult
-                | EvidenceKind::ScreenshotComparison
                 | EvidenceKind::EventReceipt
                 | EvidenceKind::OperatorObservation => return None,
             };
@@ -1069,6 +1077,16 @@ fn projected_evidence(evidence: &[ActionEvidence]) -> Option<Vec<ActionEvidenceP
         })
         .collect();
     (!evidence.is_empty()).then_some(evidence)
+}
+
+fn projected_confirmation_evidence(
+    evidence: &[ActionEvidence],
+) -> Option<Vec<ActionEvidenceProjection>> {
+    projected_evidence(evidence).filter(|items| {
+        items
+            .iter()
+            .any(|item| item.kind != ProjectedEvidenceKind::ScreenshotComparison)
+    })
 }
 
 fn effect_name(effect: ActionEffect) -> &'static str {
@@ -1273,6 +1291,7 @@ pub enum ProjectedEvidenceKind {
     BrowserReadback,
     ValueReadback,
     WindowChange,
+    ScreenshotComparison,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1378,14 +1397,16 @@ mod tests {
             Err(ActionRecordValidationError::ConfirmedRequiresEvidence)
         );
 
-        assert!(ActionExecutionRecord::builder(
-            ActionEffect::Confirmed,
-            ActionTransport::MacosAxAction,
-            RequestedDelivery::Background,
-        )
-        .evidence(evidence())
-        .build()
-        .is_ok());
+        assert!(
+            ActionExecutionRecord::builder(
+                ActionEffect::Confirmed,
+                ActionTransport::MacosAxAction,
+                RequestedDelivery::Background,
+            )
+            .evidence(evidence())
+            .build()
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1469,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn projection_filters_non_publishable_evidence() {
+    fn projection_publishes_screenshot_evidence_without_confirmation_power() {
         let record = ActionExecutionRecord::builder(
             ActionEffect::Unverifiable,
             ActionTransport::MacosCgEventHid,
@@ -1482,7 +1503,13 @@ mod tests {
         .build()
         .unwrap();
 
-        assert_eq!(record.stable_projection().unwrap().evidence, None);
+        assert_eq!(
+            record.stable_projection().unwrap().evidence,
+            Some(vec![ActionEvidenceProjection {
+                kind: ProjectedEvidenceKind::ScreenshotComparison,
+                detail: "pixels changed".into(),
+            }])
+        );
     }
 
     #[test]
@@ -1850,8 +1877,9 @@ mod tests {
         assert_eq!(record.evidence.len(), 2);
         let public = record.public_result().expect("public result");
         assert_eq!(public.effect, cua_driver_contract::ActionEffect::Confirmed);
-        // Only the publishable kind is projected.
-        assert_eq!(public.evidence.as_ref().map(Vec::len), Some(1));
+        // Both kinds are publishable evidence; screenshot comparison still
+        // cannot create confirmation by itself.
+        assert_eq!(public.evidence.as_ref().map(Vec::len), Some(2));
     }
 
     #[test]

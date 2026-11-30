@@ -684,6 +684,9 @@ pub struct ActionDelivery {
 pub enum ActionEvidenceKind {
     ValueReadback,
     WindowChange,
+    /// Pixel-level before/after capture comparison. This is evidence, not
+    /// confirmation: it never upgrades an action to `confirmed` by itself.
+    ScreenshotComparison,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
@@ -740,6 +743,46 @@ pub enum ActionObservationEffect {
     Changed,
     Unchanged,
     Unknown,
+}
+
+/// A capture-pixel rectangle. `right` and `bottom` are exclusive.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct ActionPixelRect {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+/// Machine-readable before/after pixel comparison for canvas-like actions.
+/// This is observational evidence only: `changed` means pixels changed, not
+/// that the caller's intended shape or application state was achieved.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct ActionVisualVerification {
+    pub effect: ActionObservationEffect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The compared capture region when the producer could crop around the
+    /// action path. Absent means the comparison covered the full capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<ActionPixelRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_pixels: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_pixels: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_channel_delta: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_bounds: Option<ActionPixelRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u8>,
+    /// Why the comparison is `unknown`, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The compact result of an action's optional `observe:true` read.
@@ -810,6 +853,10 @@ pub struct ActionResult {
     /// not confirmation that the action achieved the caller's intent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observe: Option<ActionObservation>,
+    /// Present only when the caller passed `visual_verify:true` on a
+    /// supporting pixel-action. Pixel change is evidence, never confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verification: Option<ActionVisualVerification>,
 }
 
 /// A call an agent can make next: `{tool, arguments}`.

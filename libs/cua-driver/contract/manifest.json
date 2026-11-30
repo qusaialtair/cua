@@ -218,11 +218,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -330,6 +338,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -717,11 +859,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -829,6 +979,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -1252,9 +1536,23 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "format": {
+            "description": "Screenshot encoding: `png` (default) or `jpeg`.",
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
           "max_image_dimension": {
             "description": "Optional long-edge cap for the returned PNG, in pixels. Omitted or 0\nreturns the full-size capture. When the cap downsizes the image,\ndesktop-scope x/y taken from it are mapped back automatically.",
             "minimum": 0,
+            "type": "integer"
+          },
+          "quality": {
+            "description": "JPEG quality, 1 through 95. Applies only with format `jpeg`.",
+            "maximum": 95,
+            "minimum": 1,
             "type": "integer"
           },
           "screenshot_out_file": {
@@ -1339,7 +1637,10 @@
             "type": "integer"
           },
           "screenshot_mime_type": {
-            "const": "image/png"
+            "enum": [
+              "image/png",
+              "image/jpeg"
+            ]
           },
           "screenshot_width": {
             "type": "integer"
@@ -1556,6 +1857,14 @@
             "description": "Opaque drill ref copied from a cut skeleton row. A drill re-identifies\nthat row on a fresh full walk and returns only its subtree. It is not\nan element_token and cannot be used as an action target.",
             "type": "string"
           },
+          "format": {
+            "description": "Screenshot encoding: `png` (default) or `jpeg`.",
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
           "full_output": {
             "description": "Restore the previous full response (both representations, all\nmetadata, platform walk limits).",
             "type": "boolean"
@@ -1585,6 +1894,12 @@
           },
           "pid": {
             "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "quality": {
+            "description": "JPEG quality, 1 through 95. Applies only with format `jpeg`.",
+            "maximum": 95,
             "minimum": 1,
             "type": "integer"
           },
@@ -2266,11 +2581,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -2378,6 +2701,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -2568,11 +3025,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -2680,6 +3145,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -3256,11 +3855,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -3368,6 +3975,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -3522,7 +4263,10 @@
                     "type": "integer"
                   },
                   "mime_type": {
-                    "const": "image/png"
+                    "enum": [
+                      "image/png",
+                      "image/jpeg"
+                    ]
                   },
                   "reference": {
                     "type": "string"
@@ -4057,11 +4801,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4169,6 +4921,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -4390,11 +5276,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4502,6 +5396,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -5161,11 +6189,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -5273,6 +6309,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -5863,11 +7033,19 @@
                   ]
                 },
                 "kind": {
-                  "enum": [
-                    "value_readback",
-                    "window_change"
-                  ],
-                  "type": "string"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "value_readback",
+                        "window_change"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "screenshot_comparison",
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -5975,6 +7153,140 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "visual_verification": {
+            "additionalProperties": false,
+            "properties": {
+              "changed_bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "changed_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "effect": {
+                "enum": [
+                  "changed",
+                  "unchanged",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "height": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_channel_delta": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "region": {
+                "additionalProperties": false,
+                "properties": {
+                  "bottom": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "left": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "right": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "top": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "threshold": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_pixels": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "width": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "effect"
+            ],
+            "type": [
+              "object",
               "null"
             ]
           }

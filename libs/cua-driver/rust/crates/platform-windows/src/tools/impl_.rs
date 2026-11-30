@@ -389,7 +389,7 @@ use super::{
     },
     debug_window_info::DebugWindowInfoTool,
     double_click::DoubleClickTool,
-    drag::DragTool,
+    drag::{DragTool, VisualObservedDragTool},
     get_accessibility_tree::GetAccessibilityTreeTool,
     get_config::GetConfigTool,
     get_cursor_position::GetCursorPositionTool,
@@ -1401,9 +1401,12 @@ pub fn build_registry_with_provider(
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        DragTool {
-            state: state.clone(),
-        },
+        VisualObservedDragTool::new(
+            DragTool {
+                state: state.clone(),
+            },
+            state.clone(),
+        ),
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(

@@ -19,7 +19,7 @@
 //! No public API removed: the platform `capture.rs` modules re-export
 //! the same function names so existing callers keep compiling.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use image::{ColorType, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat};
 
 // ── PNG → JPEG ────────────────────────────────────────────────────────────
@@ -51,7 +51,6 @@ pub fn png_bytes_to_jpeg(png_bytes: &[u8], quality: u8) -> Result<Vec<u8>> {
     enc.encode(&rgb_buf, w, h, ColorType::Rgb8.into())?;
     Ok(jpeg_bytes)
 }
-
 
 /// MIME type of an encoded PNG or JPEG image, identified by magic bytes.
 pub fn encoded_image_mime_type(bytes: &[u8]) -> Option<&'static str> {
@@ -107,7 +106,7 @@ impl ScreenshotEncoding {
             Some(other) => {
                 return Err(format!(
                     "{format_name} must be \"png\" or \"jpeg\", got {other}"
-                ))
+                ));
             }
         };
         let quality = match quality {
@@ -116,8 +115,8 @@ impl ScreenshotEncoding {
                 Some(q) if (1..=u64::from(MAX_JPEG_QUALITY)).contains(&q) => Some(q as u8),
                 _ => {
                     return Err(format!(
-                    "{quality_name} must be an integer from 1 to {MAX_JPEG_QUALITY}, got {value}"
-                ))
+                        "{quality_name} must be an integer from 1 to {MAX_JPEG_QUALITY}, got {value}"
+                    ));
                 }
             },
         };
@@ -525,7 +524,134 @@ pub fn encode_bgra_to_png(bgra: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     encode_rgba_to_png(&rgba, w, h)
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────
+// ── Visual pixel comparison ───────────────────────────────────────────────
+
+/// Pixel-level before/after metrics for action observation. Coordinates in
+/// `region` and `changed_bounds` are `[left, top, right_exclusive,
+/// bottom_exclusive]` in capture pixels. `width`/`height` are the compared
+/// region dimensions; for a full-frame comparison they are the capture size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualPixelDiff {
+    pub width: u32,
+    pub height: u32,
+    pub region: Option<[u32; 4]>,
+    pub total_pixels: u64,
+    pub changed_pixels: u64,
+    pub changed_fraction: f64,
+    pub max_channel_delta: u8,
+    pub mean_channel_delta: f64,
+    pub changed_bounds: Option<[u32; 4]>,
+}
+
+fn raw_capture_frame(image: &CapturedImage) -> Result<&RgbaFrame> {
+    match image {
+        CapturedImage::Rgba(frame) | CapturedImage::Bgra(frame) => Ok(frame),
+        CapturedImage::Png(_) => bail!("visual pixel diff requires raw RGBA/BGRA captures"),
+    }
+}
+
+fn clip_diff_region(width: u32, height: u32, region: [i32; 4]) -> Result<[u32; 4]> {
+    let [x1, y1, x2, y2] = region;
+    let x1 = x1.clamp(0, width as i32);
+    let y1 = y1.clamp(0, height as i32);
+    let x2 = x2.clamp(0, width as i32);
+    let y2 = y2.clamp(0, height as i32);
+    if x2 <= x1 || y2 <= y1 {
+        bail!("visual pixel diff region clips to an empty rectangle");
+    }
+    Ok([x1 as u32, y1 as u32, x2 as u32, y2 as u32])
+}
+
+/// Compare same-sized raw RGBA/BGRA captures over their color channels,
+/// optionally restricted to a signed capture-pixel rectangle that is clipped
+/// to the image bounds. Channel order does not matter because both inputs
+/// come from the same backend. PNG-backed captures are refused: visual
+/// observation must not pay a lossless decode just to compute action evidence.
+pub fn diff_captured_images_region(
+    before: &CapturedImage,
+    after: &CapturedImage,
+    threshold: u8,
+    region: Option<[i32; 4]>,
+) -> Result<VisualPixelDiff> {
+    let before = raw_capture_frame(before)?;
+    let after = raw_capture_frame(after)?;
+    if before.width != after.width || before.height != after.height {
+        bail!(
+            "visual pixel diff size mismatch: {}x{} vs {}x{}",
+            before.width,
+            before.height,
+            after.width,
+            after.height
+        );
+    }
+    let expected = before.width as usize * before.height as usize * 4;
+    if before.rgba.len() != expected || after.rgba.len() != expected {
+        bail!("visual pixel diff input has an invalid pixel buffer length");
+    }
+
+    let region = region
+        .map(|region| clip_diff_region(before.width, before.height, region))
+        .transpose()?;
+    let [x1, y1, x2, y2] = region.unwrap_or([0, 0, before.width, before.height]);
+    let compared_width = x2 - x1;
+    let compared_height = y2 - y1;
+
+    let mut changed = 0u64;
+    let mut sum = 0u64;
+    let mut max_delta = 0u8;
+    let mut bounds = None::<[u32; 4]>;
+    for y in y1..y2 {
+        for x in x1..x2 {
+            let index = (y * before.width + x) as usize * 4;
+            let a = &before.rgba[index..index + 4];
+            let b = &after.rgba[index..index + 4];
+            let delta = (0..3)
+                .map(|channel| a[channel].abs_diff(b[channel]))
+                .max()
+                .unwrap_or(0);
+            sum += u64::from(delta);
+            max_delta = max_delta.max(delta);
+            if delta > threshold {
+                changed += 1;
+                bounds = Some(match bounds {
+                    None => [x, y, x + 1, y + 1],
+                    Some([left, top, right, bottom]) => {
+                        [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
+                    }
+                });
+            }
+        }
+    }
+    let total = u64::from(compared_width) * u64::from(compared_height);
+    Ok(VisualPixelDiff {
+        width: compared_width,
+        height: compared_height,
+        region,
+        total_pixels: total,
+        changed_pixels: changed,
+        changed_fraction: if total == 0 {
+            0.0
+        } else {
+            changed as f64 / total as f64
+        },
+        max_channel_delta: max_delta,
+        mean_channel_delta: if total == 0 {
+            0.0
+        } else {
+            sum as f64 / total as f64
+        },
+        changed_bounds: bounds,
+    })
+}
+
+/// Full-frame variant of [`diff_captured_images_region`].
+pub fn diff_captured_images(
+    before: &CapturedImage,
+    after: &CapturedImage,
+    threshold: u8,
+) -> Result<VisualPixelDiff> {
+    diff_captured_images_region(before, after, threshold, None)
+}
 
 #[cfg(test)]
 mod tests {
@@ -589,7 +715,9 @@ mod tests {
 
     #[test]
     fn encoded_image_mime_type_detects_png_and_jpeg_magic() {
-        let png = CapturedImage::Rgba(gradient_frame(2, 2)).into_png().unwrap();
+        let png = CapturedImage::Rgba(gradient_frame(2, 2))
+            .into_png()
+            .unwrap();
         let jpeg = png_bytes_to_jpeg(&png, 85).unwrap();
         assert_eq!(encoded_image_mime_type(&png), Some("image/png"));
         assert_eq!(encoded_image_mime_type(&jpeg), Some("image/jpeg"));
@@ -751,5 +879,73 @@ mod tests {
         let mut decoded = vec![0u8; decoder.total_bytes() as usize];
         decoder.read_image(&mut decoded).unwrap();
         assert_eq!(decoded, vec![30u8, 20, 10, 40]); // RGBA: R=30, G=20, B=10, A=40
+    }
+
+    #[test]
+    fn visual_diff_reports_changed_pixels_and_bounds() {
+        let before = CapturedImage::Bgra(RgbaFrame {
+            width: 3,
+            height: 2,
+            rgba: vec![0u8; 3 * 2 * 4],
+        });
+        let mut pixels = vec![0u8; 3 * 2 * 4];
+        // Pixel (1,0): one channel changes by 40.
+        pixels[4] = 40;
+        // Pixel (2,1): below the default 25 threshold.
+        let low = (2 + 3) * 4;
+        pixels[low] = 20;
+        let after = CapturedImage::Bgra(RgbaFrame {
+            width: 3,
+            height: 2,
+            rgba: pixels,
+        });
+        let diff = diff_captured_images(&before, &after, 25).unwrap();
+        assert_eq!(diff.total_pixels, 6);
+        assert_eq!(diff.changed_pixels, 1);
+        assert_eq!(diff.changed_bounds, Some([1, 0, 2, 1]));
+        assert_eq!(diff.max_channel_delta, 40);
+    }
+
+    #[test]
+    fn visual_diff_region_clips_and_reports_absolute_bounds() {
+        let before = CapturedImage::Bgra(RgbaFrame {
+            width: 5,
+            height: 4,
+            rgba: vec![0u8; 5 * 4 * 4],
+        });
+        let mut pixels = vec![0u8; 5 * 4 * 4];
+        // Outside the clipped region: must be ignored.
+        pixels[0] = 90;
+        // Inside the clipped region at capture pixel (3,2).
+        let inside = ((2 * 5 + 3) * 4) as usize;
+        pixels[inside] = 80;
+        let after = CapturedImage::Bgra(RgbaFrame {
+            width: 5,
+            height: 4,
+            rgba: pixels,
+        });
+        let diff = diff_captured_images_region(&before, &after, 25, Some([2, 1, 9, 9])).unwrap();
+        assert_eq!(diff.region, Some([2, 1, 5, 4]));
+        assert_eq!((diff.width, diff.height), (3, 3));
+        assert_eq!(diff.total_pixels, 9);
+        assert_eq!(diff.changed_pixels, 1);
+        assert_eq!(diff.changed_bounds, Some([3, 2, 4, 3]));
+        assert!(diff_captured_images_region(&before, &after, 25, Some([9, 9, 10, 10])).is_err());
+    }
+
+    #[test]
+    fn visual_diff_rejects_size_mismatch_and_png_inputs() {
+        let raw = CapturedImage::Bgra(RgbaFrame {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        let larger = CapturedImage::Bgra(RgbaFrame {
+            width: 2,
+            height: 1,
+            rgba: vec![0; 8],
+        });
+        assert!(diff_captured_images(&raw, &larger, 25).is_err());
+        assert!(diff_captured_images(&raw, &CapturedImage::Png(vec![]), 25).is_err());
     }
 }

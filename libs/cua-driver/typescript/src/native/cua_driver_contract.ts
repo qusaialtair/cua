@@ -282,7 +282,12 @@ const FfiConverterTypeActionEscalation = (() => {
 
 export enum ActionEvidenceKind {
     ValueReadback,
-    WindowChange
+    WindowChange,
+    /**
+     * Pixel-level before/after capture comparison. This is evidence, not
+     * confirmation: it never upgrades an action to `confirmed` by itself.
+     */
+    ScreenshotComparison
 }
 
 const FfiConverterTypeActionEvidenceKind = (() => {
@@ -293,6 +298,7 @@ const FfiConverterTypeActionEvidenceKind = (() => {
             switch (ordinalConverter.read(from)) {
                 case 1: return ActionEvidenceKind.ValueReadback;
                 case 2: return ActionEvidenceKind.WindowChange;
+                case 3: return ActionEvidenceKind.ScreenshotComparison;
                 default: throw new UniffiInternalError.UnexpectedEnumCase();
             }
         }
@@ -300,6 +306,7 @@ const FfiConverterTypeActionEvidenceKind = (() => {
             switch (value) {
                 case ActionEvidenceKind.ValueReadback: return ordinalConverter.write(1, into);
                 case ActionEvidenceKind.WindowChange: return ordinalConverter.write(2, into);
+                case ActionEvidenceKind.ScreenshotComparison: return ordinalConverter.write(3, into);
             }
         }
         allocationSize(value: TypeName): number {
@@ -527,6 +534,60 @@ const FfiConverterTypeActionObservation = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * A capture-pixel rectangle. `right` and `bottom` are exclusive.
+ */
+export type ActionPixelRect = {
+    left: number,
+    top: number,
+    right: number,
+    bottom: number
+}
+
+/**
+ * Generated factory for {@link ActionPixelRect} record objects.
+ */
+export const ActionPixelRect = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ActionPixelRect, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ActionPixelRect>,
+    });
+})();
+
+const FfiConverterTypeActionPixelRect = (() => {
+    type TypeName = ActionPixelRect;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        read(from: RustBuffer): TypeName {
+            return {
+                left: FfiConverterUInt32.read(from),
+                top: FfiConverterUInt32.read(from),
+                right: FfiConverterUInt32.read(from),
+                bottom: FfiConverterUInt32.read(from)
+            };
+        }
+        write(value: TypeName, into: RustBuffer): void {
+            FfiConverterUInt32.write(value.left, into);
+            FfiConverterUInt32.write(value.top, into);
+            FfiConverterUInt32.write(value.right, into);
+            FfiConverterUInt32.write(value.bottom, into);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterUInt32.allocationSize(value.left) +
+             FfiConverterUInt32.allocationSize(value.top) +
+             FfiConverterUInt32.allocationSize(value.right) +
+             FfiConverterUInt32.allocationSize(value.bottom);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
 export enum ActionEffect {
     Confirmed,
     Partial,
@@ -606,6 +667,93 @@ const FfiConverterTypeActionRoute = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * Machine-readable before/after pixel comparison for canvas-like actions.
+ * This is observational evidence only: `changed` means pixels changed, not
+ * that the caller's intended shape or application state was achieved.
+ */
+export type ActionVisualVerification = {
+    effect: ActionObservationEffect,
+    width?: number,
+    height?: number,
+    /**
+     * The compared capture region when the producer could crop around the
+     * action path. Absent means the comparison covered the full capture.
+     */
+    region?: ActionPixelRect,
+    totalPixels?: bigint,
+    changedPixels?: bigint,
+    maxChannelDelta?: number,
+    changedBounds?: ActionPixelRect,
+    threshold?: number,
+    /**
+     * Why the comparison is `unknown`, when it is.
+     */
+    reason?: string
+}
+
+/**
+ * Generated factory for {@link ActionVisualVerification} record objects.
+ */
+export const ActionVisualVerification = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ActionVisualVerification, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ActionVisualVerification>,
+    });
+})();
+
+const FfiConverterTypeActionVisualVerification = (() => {
+    type TypeName = ActionVisualVerification;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        read(from: RustBuffer): TypeName {
+            return {
+                effect: FfiConverterTypeActionObservationEffect.read(from),
+                width: FfiConverterOptionalUInt32.read(from),
+                height: FfiConverterOptionalUInt32.read(from),
+                region: FfiConverterOptionalTypeActionPixelRect.read(from),
+                totalPixels: FfiConverterOptionalUInt64.read(from),
+                changedPixels: FfiConverterOptionalUInt64.read(from),
+                maxChannelDelta: FfiConverterOptionalUInt8.read(from),
+                changedBounds: FfiConverterOptionalTypeActionPixelRect.read(from),
+                threshold: FfiConverterOptionalUInt8.read(from),
+                reason: FfiConverterOptionalString.read(from)
+            };
+        }
+        write(value: TypeName, into: RustBuffer): void {
+            FfiConverterTypeActionObservationEffect.write(value.effect, into);
+            FfiConverterOptionalUInt32.write(value.width, into);
+            FfiConverterOptionalUInt32.write(value.height, into);
+            FfiConverterOptionalTypeActionPixelRect.write(value.region, into);
+            FfiConverterOptionalUInt64.write(value.totalPixels, into);
+            FfiConverterOptionalUInt64.write(value.changedPixels, into);
+            FfiConverterOptionalUInt8.write(value.maxChannelDelta, into);
+            FfiConverterOptionalTypeActionPixelRect.write(value.changedBounds, into);
+            FfiConverterOptionalUInt8.write(value.threshold, into);
+            FfiConverterOptionalString.write(value.reason, into);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterTypeActionObservationEffect.allocationSize(value.effect) +
+             FfiConverterOptionalUInt32.allocationSize(value.width) +
+             FfiConverterOptionalUInt32.allocationSize(value.height) +
+             FfiConverterOptionalTypeActionPixelRect.allocationSize(value.region) +
+             FfiConverterOptionalUInt64.allocationSize(value.totalPixels) +
+             FfiConverterOptionalUInt64.allocationSize(value.changedPixels) +
+             FfiConverterOptionalUInt8.allocationSize(value.maxChannelDelta) +
+             FfiConverterOptionalTypeActionPixelRect.allocationSize(value.changedBounds) +
+             FfiConverterOptionalUInt8.allocationSize(value.threshold) +
+             FfiConverterOptionalString.allocationSize(value.reason);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
 export type ActionResult = {
     effect: ActionEffect,
     route: ActionRoute,
@@ -648,7 +796,12 @@ export type ActionResult = {
      * platform action. The nested `effect` is the observed tree comparison,
      * not confirmation that the action achieved the caller's intent.
      */
-    observe?: ActionObservation
+    observe?: ActionObservation,
+    /**
+     * Present only when the caller passed `visual_verify:true` on a
+     * supporting pixel-action. Pixel change is evidence, never confirmation.
+     */
+    visualVerification?: ActionVisualVerification
 }
 
 /**
@@ -682,7 +835,8 @@ const FfiConverterTypeActionResult = (() => {
                 hint: FfiConverterOptionalString.read(from),
                 nextCall: FfiConverterOptionalTypeActionNextCall.read(from),
                 fastPath: FfiConverterOptionalString.read(from),
-                observe: FfiConverterOptionalTypeActionObservation.read(from)
+                observe: FfiConverterOptionalTypeActionObservation.read(from),
+                visualVerification: FfiConverterOptionalTypeActionVisualVerification.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -697,6 +851,7 @@ const FfiConverterTypeActionResult = (() => {
             FfiConverterOptionalTypeActionNextCall.write(value.nextCall, into);
             FfiConverterOptionalString.write(value.fastPath, into);
             FfiConverterOptionalTypeActionObservation.write(value.observe, into);
+            FfiConverterOptionalTypeActionVisualVerification.write(value.visualVerification, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterTypeActionEffect.allocationSize(value.effect) +
@@ -709,7 +864,8 @@ const FfiConverterTypeActionResult = (() => {
              FfiConverterOptionalString.allocationSize(value.hint) +
              FfiConverterOptionalTypeActionNextCall.allocationSize(value.nextCall) +
              FfiConverterOptionalString.allocationSize(value.fastPath) +
-             FfiConverterOptionalTypeActionObservation.allocationSize(value.observe);
+             FfiConverterOptionalTypeActionObservation.allocationSize(value.observe) +
+             FfiConverterOptionalTypeActionVisualVerification.allocationSize(value.visualVerification);
 
         }
     };
@@ -2990,7 +3146,15 @@ export type GetDesktopStateInput = {
      * returns the full-size capture. When the cap downsizes the image,
      * desktop-scope x/y taken from it are mapped back automatically.
      */
-    maxImageDimension?: number
+    maxImageDimension?: number,
+    /**
+     * Screenshot encoding: `png` (default) or `jpeg`.
+     */
+    format?: string,
+    /**
+     * JPEG quality, 1 through 95. Applies only with format `jpeg`.
+     */
+    quality?: number
 }
 
 /**
@@ -2998,7 +3162,9 @@ export type GetDesktopStateInput = {
  */
 export const GetDesktopStateInput = (() => {
     const defaults = () => ({
-        maxImageDimension: undefined
+        maxImageDimension: undefined,
+        format: undefined,
+        quality: undefined
     });
     const create = (() => {
         return uniffiCreateRecord<GetDesktopStateInput, ReturnType<typeof defaults>>(defaults);
@@ -3017,18 +3183,24 @@ const FfiConverterTypeGetDesktopStateInput = (() => {
             return {
                 session: FfiConverterOptionalString.read(from),
                 screenshotOutFile: FfiConverterOptionalString.read(from),
-                maxImageDimension: FfiConverterOptionalUInt32.read(from)
+                maxImageDimension: FfiConverterOptionalUInt32.read(from),
+                format: FfiConverterOptionalString.read(from),
+                quality: FfiConverterOptionalUInt32.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
             FfiConverterOptionalString.write(value.session, into);
             FfiConverterOptionalString.write(value.screenshotOutFile, into);
             FfiConverterOptionalUInt32.write(value.maxImageDimension, into);
+            FfiConverterOptionalString.write(value.format, into);
+            FfiConverterOptionalUInt32.write(value.quality, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterOptionalString.allocationSize(value.session) +
              FfiConverterOptionalString.allocationSize(value.screenshotOutFile) +
-             FfiConverterOptionalUInt32.allocationSize(value.maxImageDimension);
+             FfiConverterOptionalUInt32.allocationSize(value.maxImageDimension) +
+             FfiConverterOptionalString.allocationSize(value.format) +
+             FfiConverterOptionalUInt32.allocationSize(value.quality);
 
         }
     };
@@ -3138,6 +3310,14 @@ export type GetWindowStateInput = {
      */
     maxImageDimension?: number,
     /**
+     * Screenshot encoding: `png` (default) or `jpeg`.
+     */
+    format?: string,
+    /**
+     * JPEG quality, 1 through 95. Applies only with format `jpeg`.
+     */
+    quality?: number,
+    /**
      * Wall-clock budget for the accessibility walk in milliseconds
      * (default 1000 on every platform). A walk that runs out returns a
      * partial tree flagged `truncated` rather than failing.
@@ -3160,7 +3340,24 @@ export type GetWindowStateInput = {
      * Restore the previous full response (both representations, all
      * metadata, platform walk limits).
      */
-    fullOutput?: boolean
+    fullOutput?: boolean,
+    /**
+     * Response detail: `full` (default) or `skeleton`. A skeleton caps the
+     * rendered tree at `skeleton_depth` and annotates cut containers with
+     * child counts and a drill ref.
+     */
+    detail?: string,
+    /**
+     * Rendered skeleton depth, 1 through 10 (default 3). This is a response
+     * projection; it does not replace `max_depth`, which bounds the UIA walk.
+     */
+    skeletonDepth?: number,
+    /**
+     * Opaque drill ref copied from a cut skeleton row. A drill re-identifies
+     * that row on a fresh full walk and returns only its subtree. It is not
+     * an element_token and cannot be used as an action target.
+     */
+    drill?: string
 }
 
 /**
@@ -3168,11 +3365,16 @@ export type GetWindowStateInput = {
  */
 export const GetWindowStateInput = (() => {
     const defaults = () => ({
+        format: undefined,
+        quality: undefined,
         timeoutMs: undefined,
         treeFormat: undefined,
         since: undefined,
         verbose: undefined,
-        fullOutput: undefined
+        fullOutput: undefined,
+        detail: undefined,
+        skeletonDepth: undefined,
+        drill: undefined
     });
     const create = (() => {
         return uniffiCreateRecord<GetWindowStateInput, ReturnType<typeof defaults>>(defaults);
@@ -3200,11 +3402,16 @@ const FfiConverterTypeGetWindowStateInput = (() => {
                 maxDepth: FfiConverterOptionalUInt32.read(from),
                 maxDimension: FfiConverterOptionalUInt32.read(from),
                 maxImageDimension: FfiConverterOptionalUInt32.read(from),
+                format: FfiConverterOptionalString.read(from),
+                quality: FfiConverterOptionalUInt32.read(from),
                 timeoutMs: FfiConverterOptionalUInt32.read(from),
                 treeFormat: FfiConverterOptionalString.read(from),
                 since: FfiConverterOptionalString.read(from),
                 verbose: FfiConverterOptionalBoolean.read(from),
-                fullOutput: FfiConverterOptionalBoolean.read(from)
+                fullOutput: FfiConverterOptionalBoolean.read(from),
+                detail: FfiConverterOptionalString.read(from),
+                skeletonDepth: FfiConverterOptionalUInt32.read(from),
+                drill: FfiConverterOptionalString.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -3219,11 +3426,16 @@ const FfiConverterTypeGetWindowStateInput = (() => {
             FfiConverterOptionalUInt32.write(value.maxDepth, into);
             FfiConverterOptionalUInt32.write(value.maxDimension, into);
             FfiConverterOptionalUInt32.write(value.maxImageDimension, into);
+            FfiConverterOptionalString.write(value.format, into);
+            FfiConverterOptionalUInt32.write(value.quality, into);
             FfiConverterOptionalUInt32.write(value.timeoutMs, into);
             FfiConverterOptionalString.write(value.treeFormat, into);
             FfiConverterOptionalString.write(value.since, into);
             FfiConverterOptionalBoolean.write(value.verbose, into);
             FfiConverterOptionalBoolean.write(value.fullOutput, into);
+            FfiConverterOptionalString.write(value.detail, into);
+            FfiConverterOptionalUInt32.write(value.skeletonDepth, into);
+            FfiConverterOptionalString.write(value.drill, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterUInt32.allocationSize(value.pid) +
@@ -3237,11 +3449,16 @@ const FfiConverterTypeGetWindowStateInput = (() => {
              FfiConverterOptionalUInt32.allocationSize(value.maxDepth) +
              FfiConverterOptionalUInt32.allocationSize(value.maxDimension) +
              FfiConverterOptionalUInt32.allocationSize(value.maxImageDimension) +
+             FfiConverterOptionalString.allocationSize(value.format) +
+             FfiConverterOptionalUInt32.allocationSize(value.quality) +
              FfiConverterOptionalUInt32.allocationSize(value.timeoutMs) +
              FfiConverterOptionalString.allocationSize(value.treeFormat) +
              FfiConverterOptionalString.allocationSize(value.since) +
              FfiConverterOptionalBoolean.allocationSize(value.verbose) +
-             FfiConverterOptionalBoolean.allocationSize(value.fullOutput);
+             FfiConverterOptionalBoolean.allocationSize(value.fullOutput) +
+             FfiConverterOptionalString.allocationSize(value.detail) +
+             FfiConverterOptionalUInt32.allocationSize(value.skeletonDepth) +
+             FfiConverterOptionalString.allocationSize(value.drill);
 
         }
     };
@@ -7052,6 +7269,18 @@ const FfiConverterOptionalTypeActionNextCall = new FfiConverterOptional(FfiConve
 // FfiConverter for ActionObservation | undefined
 const FfiConverterOptionalTypeActionObservation = new FfiConverterOptional(FfiConverterTypeActionObservation);
 
+// FfiConverter for ActionPixelRect | undefined
+const FfiConverterOptionalTypeActionPixelRect = new FfiConverterOptional(FfiConverterTypeActionPixelRect);
+
+// FfiConverter for bigint | undefined
+const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64);
+
+// FfiConverter for number | undefined
+const FfiConverterOptionalUInt8 = new FfiConverterOptional(FfiConverterUInt8);
+
+// FfiConverter for ActionVisualVerification | undefined
+const FfiConverterOptionalTypeActionVisualVerification = new FfiConverterOptional(FfiConverterTypeActionVisualVerification);
+
 // FfiConverter for number | undefined
 const FfiConverterOptionalFloat64 = new FfiConverterOptional(FfiConverterFloat64);
 
@@ -7084,9 +7313,6 @@ const FfiConverterOptionalTypeActionTarget = new FfiConverterOptional(FfiConvert
 
 // FfiConverter for DesktopScope | undefined
 const FfiConverterOptionalTypeDesktopScope = new FfiConverterOptional(FfiConverterTypeDesktopScope);
-
-// FfiConverter for bigint | undefined
-const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64);
 
 // FfiConverter for Array<string> | undefined
 const FfiConverterOptionalSequenceString = new FfiConverterOptional(FfiConverterSequenceString);
@@ -7230,9 +7456,11 @@ export default Object.freeze({
     FfiConverterTypeActionNextCall,
     FfiConverterTypeActionObservation,
     FfiConverterTypeActionObservationEffect,
+    FfiConverterTypeActionPixelRect,
     FfiConverterTypeActionResult,
     FfiConverterTypeActionRoute,
     FfiConverterTypeActionTarget,
+    FfiConverterTypeActionVisualVerification,
     FfiConverterTypeAppInfo,
     FfiConverterTypeBoundsExpectation,
     FfiConverterTypeCaptureScope,

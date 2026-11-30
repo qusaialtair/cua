@@ -3924,6 +3924,15 @@ fn publish_action_result(result: &mut ToolResult) -> Result<(), String> {
         public.observe = serde_json::from_value(observe)
             .map_err(|error| format!("invalid action observation: {error}"))?;
     }
+    if let Some(visual) = result
+        .structured_content
+        .as_ref()
+        .and_then(|structured| structured.get("visual_verification"))
+        .cloned()
+    {
+        public.visual_verification = serde_json::from_value(visual)
+            .map_err(|error| format!("invalid visual verification: {error}"))?;
+    }
     public
         .validate_invariants()
         .map_err(|error| format!("invalid public projection: {error}"))?;

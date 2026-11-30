@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use cua_driver_contract::{ClickButton, DragInput};
 use cua_driver_core::{
-    protocol::ToolResult,
+    protocol::{Content, ToolResult},
     tool::{Tool, ToolDef},
     tool_args::parse_typed_projection,
 };
@@ -174,7 +174,7 @@ impl Tool for DragTool {
                           SendInput. Background drags with modifiers return background_unavailable because posted messages and \
                           pen injection cannot carry live modifier-key state. When delivery_mode is omitted, \
                           allow_foreground_fallback:true permits this one call to use the foreground SendInput rung after \
-                          the driver determines that no background route can deliver the stroke.".into(),
+                          the driver determines that no background route can deliver the stroke. \n                          Pass visual_verify:true to compare raw window captures before/after the drag and return bounded pixel evidence in `visual_verify`.".into(),
             input_schema: json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]}],"properties":{
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "scope":{"type":"string","enum":["window","desktop"],"description":"Use desktop with no pid/window_id for screen-absolute coordinates."},
@@ -191,7 +191,8 @@ impl Tool for DragTool {
                 "button": cua_driver_core::tool_schema::button_schema(),
                 "from_zoom":{"type":"boolean","description":"When true, coordinates are in the last zoom image for this pid."},
                 "delivery_mode": crate::input::delivery::delivery_mode_schema(),
-                "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema()
+                "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema(),
+                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to capture the target window before and after the drag and attach exact pixel-diff evidence as `visual_verify` (changed pixels/fraction/bounds, or unknown with reason). Opt-in because it adds two window captures."}
             },"additionalProperties":false}),
             read_only: false, destructive: true, idempotent: false, open_world: true,
         })
@@ -648,9 +649,268 @@ impl Tool for DragTool {
     }
 }
 
+/// Opt-in visual evidence decorator for canvas-style drags. Unlike the
+/// tree-only `observe` wrapper, this compares raw window pixels; Paint/XAML
+/// canvas strokes do not necessarily alter the accessibility tree.
+pub struct VisualObservedDragTool {
+    inner: DragTool,
+    state: Arc<ToolState>,
+}
+
+impl VisualObservedDragTool {
+    pub(crate) fn new(inner: DragTool, state: Arc<ToolState>) -> Self {
+        Self { inner, state }
+    }
+}
+
+fn visual_requested(args: &Value) -> bool {
+    args.get("visual_verify").and_then(Value::as_bool) == Some(true)
+}
+
+fn visual_unknown(reason: impl Into<String>) -> Value {
+    json!({"effect":"unknown","reason":reason.into()})
+}
+
+fn visual_coordinate_points(args: &Value) -> Option<Vec<(f64, f64)>> {
+    if let Some(items) = args.get("path").and_then(Value::as_array) {
+        let points: Vec<(f64, f64)> = items
+            .iter()
+            .filter_map(|point| {
+                Some((
+                    point.get("x").and_then(Value::as_f64)?,
+                    point.get("y").and_then(Value::as_f64)?,
+                ))
+            })
+            .collect();
+        if points.len() == items.len() && points.len() >= 2 {
+            return Some(points);
+        }
+    }
+    let coordinate = |key: &str| args.get(key).and_then(Value::as_f64);
+    Some(vec![
+        (coordinate("from_x")?, coordinate("from_y")?),
+        (coordinate("to_x")?, coordinate("to_y")?),
+    ])
+}
+
+/// Convert the drag's public screenshot-pixel coordinates into a padded raw
+/// capture region. Returning `None` intentionally means full-frame evidence:
+/// desktop scope, zoom coordinates, malformed input, or a missing scale are
+/// not reasons to discard an otherwise useful comparison.
+fn visual_diff_region(
+    state: &ToolState,
+    args: &Value,
+    pid: u32,
+    hwnd: u64,
+) -> Option<[i32; 4]> {
+    if args.get("scope").and_then(Value::as_str) == Some("desktop")
+        || args.get("from_zoom").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let points = visual_coordinate_points(args)?;
+    let ratio = screenshot_scale(state, args, pid, Some(hwnd)).ok()?;
+    let scaled: Vec<(f64, f64)> = points
+        .iter()
+        .map(|(x, y)| (x * ratio, y * ratio))
+        .collect();
+    let min_x = scaled.iter().map(|point| point.0).fold(f64::INFINITY, f64::min);
+    let min_y = scaled.iter().map(|point| point.1).fold(f64::INFINITY, f64::min);
+    let max_x = scaled
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y = scaled
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if ![min_x, min_y, max_x, max_y].iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    // Cover brush width, antialiasing, and one-pixel rounding in both the
+    // coordinate transform and capture backends. Scale the padding because
+    // the coordinates have already been scaled into raw capture pixels.
+    let pad = (12.0 * ratio).ceil() as i32 + 2;
+    Some([
+        min_x.floor() as i32 - pad,
+        min_y.floor() as i32 - pad,
+        max_x.ceil() as i32 + pad,
+        max_y.ceil() as i32 + pad,
+    ])
+}
+
+fn pixel_rect_json([left, top, right, bottom]: [u32; 4]) -> Value {
+    json!({"left":left,"top":top,"right":right,"bottom":bottom})
+}
+
+fn format_bounds(bounds: Option<[u32; 4]>) -> String {
+    bounds
+        .map(|[left, top, right, bottom]| format!("[{left},{top},{right},{bottom}]"))
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn attach_visual(result: &mut ToolResult, visual: Value) {
+    if let Some(detail) = visual.get("detail").and_then(Value::as_str) {
+        let item = json!({"kind":"screenshot_comparison","detail":detail});
+        match result.structured_content.as_mut() {
+            Some(Value::Object(map)) => {
+                let evidence = map.entry("evidence").or_insert_with(|| json!([]));
+                if let Some(items) = evidence.as_array_mut() {
+                    items.push(item);
+                } else {
+                    map.insert("evidence".into(), json!([item]));
+                }
+            }
+            _ => result.structured_content = Some(json!({"evidence":[item]})),
+        }
+    }
+    // Keep human diagnostics exact, but narrow the machine-readable field to
+    // the closed public contract before dispatch validates it.
+    let mut contract_visual = visual.clone();
+    if let Some(object) = contract_visual.as_object_mut() {
+        object.remove("changed_fraction");
+        object.remove("mean_channel_delta");
+        object.remove("detail");
+    }
+    match result.structured_content.as_mut() {
+        Some(Value::Object(map)) => {
+            map.insert("visual_verification".into(), contract_visual);
+        }
+        _ => {
+            result.structured_content = Some(json!({"visual_verification":contract_visual}))
+        }
+    }
+    let line = match visual.get("effect").and_then(Value::as_str) {
+        Some("changed") => format!(
+            "visual_verify: changed ({} changed px, {:.4}% of evidence region)",
+            visual
+                .get("changed_pixels")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            visual
+                .get("changed_fraction")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                * 100.0,
+        ),
+        Some("unchanged") => "visual_verify: unchanged (0 changed px)".to_owned(),
+        _ => format!(
+            "visual_verify: unknown ({})",
+            visual
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("unavailable")
+        ),
+    };
+    if let Some(text) = result.content.iter_mut().find_map(|content| match content {
+        Content::Text { text, .. } => Some(text),
+        _ => None,
+    }) {
+        text.push('\n');
+        text.push_str(&line);
+    } else {
+        result.content.push(Content::text(line));
+    }
+}
+
+#[async_trait]
+impl Tool for VisualObservedDragTool {
+    fn def(&self) -> &ToolDef {
+        self.inner.def()
+    }
+
+    async fn invoke(&self, args: Value) -> ToolResult {
+        if !visual_requested(&args) {
+            return self.inner.invoke(args).await;
+        }
+        let target = if args.get("scope").and_then(Value::as_str) == Some("desktop") {
+            None
+        } else {
+            args.get("window_id").and_then(Value::as_u64)
+        };
+        let region = target.and_then(|hwnd| {
+            let pid = args
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok())?;
+            visual_diff_region(&self.state, &args, pid, hwnd)
+        });
+        let before = target.map(|hwnd| {
+            tokio::task::spawn_blocking(move || {
+                crate::capture::screenshot_window_captured_image(hwnd)
+            })
+        });
+        let before = match before {
+            Some(task) => match task.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            },
+            None => Err("window_target_required".to_owned()),
+        };
+        let mut result = self.inner.invoke(args).await;
+        if result.is_error == Some(true) {
+            return result;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let visual = match (target, before) {
+            (Some(hwnd), Ok(before)) => {
+                let after = tokio::task::spawn_blocking(move || {
+                    crate::capture::screenshot_window_captured_image(hwnd)
+                })
+                .await;
+                match after {
+                    Ok(Ok(after)) => match cua_driver_core::image_utils::diff_captured_images_region(
+                        &before, &after, 25, region,
+                    ) {
+                        Ok(diff) => {
+                            let bounds = format_bounds(diff.changed_bounds);
+                            let region_text = diff
+                                .region
+                                .map(|[left, top, right, bottom]| {
+                                    format!("[{left},{top},{right},{bottom}]")
+                                })
+                                .unwrap_or_else(|| "full".to_owned());
+                            json!({
+                                "effect": if diff.changed_pixels > 0 { "changed" } else { "unchanged" },
+                                "width": diff.width,
+                                "height": diff.height,
+                                "region": diff.region.map(pixel_rect_json),
+                                "total_pixels": diff.total_pixels,
+                                "changed_pixels": diff.changed_pixels,
+                                "changed_fraction": diff.changed_fraction,
+                                "max_channel_delta": diff.max_channel_delta,
+                                "mean_channel_delta": diff.mean_channel_delta,
+                                "changed_bounds": diff.changed_bounds.map(pixel_rect_json),
+                                "detail": format!(
+                                    "window capture comparison: {}/{} pixels changed ({:.4}%) in {}x{} capture-pixel evidence region {}, bounds {}, threshold 25",
+                                    diff.changed_pixels,
+                                    diff.total_pixels,
+                                    diff.changed_fraction * 100.0,
+                                    diff.width,
+                                    diff.height,
+                                    region_text,
+                                    bounds,
+                                ),
+                                "threshold": 25,
+                            })
+                        }
+                        Err(error) => visual_unknown(format!("diff_failed:{error}")),
+                    },
+                    Ok(Err(error)) => visual_unknown(format!("after_capture_failed:{error}")),
+                    Err(error) => visual_unknown(format!("after_capture_task_failed:{error}")),
+                }
+            }
+            (_, Err(reason)) => visual_unknown(format!("before_capture_failed:{reason}")),
+            (None, _) => visual_unknown("window_target_required"),
+        };
+        attach_visual(&mut result, visual);
+        result
+    }
+}
+
 #[cfg(test)]
 mod drag_modifier_tests {
-    use super::{DragTool, normalize_drag_args};
+    use super::{DragTool, attach_visual, normalize_drag_args};
     use cua_driver_core::tool::Tool;
     use serde_json::json;
 
@@ -729,6 +989,7 @@ mod drag_modifier_tests {
         assert_eq!(schema["properties"]["path"]["type"], "array");
         assert_eq!(schema["properties"]["path"]["minItems"], 2);
         assert_eq!(schema["properties"]["path"]["maxItems"], 64);
+        assert_eq!(schema["properties"]["visual_verify"]["type"], "boolean");
         assert!(schema["anyOf"].as_array().is_some_and(|items| {
             items.iter().any(|item| {
                 item["required"]
@@ -736,6 +997,31 @@ mod drag_modifier_tests {
                     .is_some_and(|required| required.iter().any(|key| key == "path"))
             })
         }));
+    }
+
+    #[test]
+    fn visual_attachment_preserves_machine_readable_metrics_and_stable_evidence() {
+        let mut result = cua_driver_core::protocol::ToolResult::text("sent")
+            .with_structured(json!({"effect":"unverifiable"}));
+        attach_visual(
+            &mut result,
+            json!({
+                "effect":"changed",
+                "detail":"window capture comparison: 7/100 pixels changed (7.0000%)",
+                "changed_pixels":7,
+                "changed_fraction":0.07,
+                "changed_bounds":{"left":1,"top":2,"right":3,"bottom":4}
+            }),
+        );
+        let structured = result.structured_content.unwrap();
+        assert_eq!(structured["evidence"][0]["kind"], "screenshot_comparison");
+        assert_eq!(structured["visual_verification"]["changed_pixels"], 7);
+        assert_eq!(structured["visual_verification"]["changed_bounds"], json!({"left":1,"top":2,"right":3,"bottom":4}));
+        let text = result.content.iter().find_map(|content| match content {
+            cua_driver_core::protocol::Content::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).unwrap();
+        assert!(text.contains("visual_verify: changed (7 changed px"));
     }
 
     #[test]
