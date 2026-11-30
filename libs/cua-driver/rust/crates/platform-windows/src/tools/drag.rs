@@ -8,36 +8,141 @@ use cua_driver_core::{
     tool::{Tool, ToolDef},
     tool_args::parse_typed_projection,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::impl_::{
-    bitmap_to_screen, overlay_glide_to, pin_overlay_above, resolve_cursor_key,
-    restore_foreground_polling_best_effort, screenshot_scale, winui3_background_gesture, ToolState,
+    ToolState, bitmap_to_screen, overlay_glide_to, pin_overlay_above, resolve_cursor_key,
+    restore_foreground_polling_best_effort, screenshot_scale, winui3_background_gesture,
 };
 
-async fn track_overlay_drag(
+fn invalid_drag_path(message: impl Into<String>) -> ToolResult {
+    ToolResult::error(message.into()).with_structured(json!({
+        "code": "invalid_arguments",
+        "effect": "refused",
+    }))
+}
+
+/// Normalize the Windows polyline extension before the typed DragInput
+/// projection sees the call. `path` is complete and ordered, in the same
+/// coordinate frame as from/to. Missing endpoints are inserted so legacy
+/// endpoint parsing remains unchanged.
+fn normalize_drag_args(
+    mut args: Value,
+) -> std::result::Result<(Value, Option<Vec<(f64, f64)>>), ToolResult> {
+    let Some(path_value) = args.get("path").cloned() else {
+        return Ok((args, None));
+    };
+    let Some(items) = path_value.as_array() else {
+        return Err(invalid_drag_path(
+            "drag path must be an array of at least two {x,y} points",
+        ));
+    };
+    if !(2..=64).contains(&items.len()) {
+        return Err(invalid_drag_path(
+            "drag path must contain between 2 and 64 points",
+        ));
+    }
+    let mut path = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(object) = item.as_object() else {
+            return Err(invalid_drag_path(format!(
+                "drag path point {index} must be an object with numeric x and y fields"
+            )));
+        };
+        if object.len() != 2 {
+            return Err(invalid_drag_path(format!(
+                "drag path point {index} must contain only x and y"
+            )));
+        }
+        let (Some(x), Some(y)) = (
+            object.get("x").and_then(Value::as_f64),
+            object.get("y").and_then(Value::as_f64),
+        ) else {
+            return Err(invalid_drag_path(format!(
+                "drag path point {index} must contain numeric x and y"
+            )));
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return Err(invalid_drag_path(format!(
+                "drag path point {index} coordinates must be finite"
+            )));
+        }
+        path.push((x, y));
+    }
+
+    let endpoint = |key: &str| args.get(key).and_then(Value::as_f64);
+    let endpoints = [
+        endpoint("from_x"),
+        endpoint("from_y"),
+        endpoint("to_x"),
+        endpoint("to_y"),
+    ];
+    let present = endpoints.iter().filter(|value| value.is_some()).count();
+    if present != 0 && present != 4 {
+        return Err(invalid_drag_path(
+            "when any drag endpoint is provided, from_x/from_y/to_x/to_y are all required",
+        ));
+    }
+    if present == 4 {
+        let (fx, fy, tx, ty) = (
+            endpoints[0].expect("checked present"),
+            endpoints[1].expect("checked present"),
+            endpoints[2].expect("checked present"),
+            endpoints[3].expect("checked present"),
+        );
+        let first = path[0];
+        let last = *path.last().expect("path length checked");
+        let close = |a: f64, b: f64| (a - b).abs() <= 0.75;
+        if !close(fx, first.0) || !close(fy, first.1) || !close(tx, last.0) || !close(ty, last.1) {
+            return Err(invalid_drag_path(
+                "drag endpoints must match the first and last path points when both are provided",
+            ));
+        }
+    }
+    if let Some(object) = args.as_object_mut() {
+        object.remove("path");
+        if present == 0 {
+            let first = path[0];
+            let last = *path.last().expect("path length checked");
+            object.insert("from_x".into(), json!(first.0));
+            object.insert("from_y".into(), json!(first.1));
+            object.insert("to_x".into(), json!(last.0));
+            object.insert("to_y".into(), json!(last.1));
+        }
+    }
+    Ok((args, Some(path)))
+}
+
+async fn track_overlay_drag_path(
     key: String,
-    from: (f64, f64),
-    to: (f64, f64),
+    points: Vec<(f64, f64)>,
     duration_ms: u64,
     steps: usize,
 ) {
-    if key.is_empty() || !crate::overlay::is_enabled(&key) {
+    if key.is_empty() || !crate::overlay::is_enabled(&key) || points.len() < 2 {
         return;
     }
+    let integer_path: Vec<(i32, i32)> = points
+        .iter()
+        .map(|(x, y)| (x.round() as i32, y.round() as i32))
+        .collect();
+    let samples = crate::input::path::sample_polyline(&integer_path, steps);
     crate::overlay::send_command(
         key.clone(),
         cursor_overlay::OverlayCommand::SetPressed(true),
     );
-    let steps = steps.max(1);
-    let step_delay = std::time::Duration::from_millis(duration_ms / steps as u64);
-    for index in 0..=steps {
-        let t = index as f64 / steps as f64;
-        let x = from.0 + (to.0 - from.0) * t;
-        let y = from.1 + (to.1 - from.1) * t;
-        crate::overlay::send_command(key.clone(), cursor_overlay::track_pointer_command(x, y));
-        if index < steps && !step_delay.is_zero() {
+    crate::overlay::send_command(
+        key.clone(),
+        cursor_overlay::track_pointer_command(points[0].0, points[0].1),
+    );
+    let step_delay = std::time::Duration::from_millis(duration_ms / samples.len().max(1) as u64);
+    for (index, (x, y)) in samples.iter().enumerate() {
+        crate::overlay::send_command(
+            key.clone(),
+            cursor_overlay::track_pointer_command(f64::from(*x), f64::from(*y)),
+        );
+        if index + 1 < samples.len() && !step_delay.is_zero() {
             tokio::time::sleep(step_delay).await;
         }
     }
@@ -57,7 +162,7 @@ impl Tool for DragTool {
     fn def(&self) -> &ToolDef {
         DRAG_DEF.get_or_init(|| ToolDef {
             name: "drag".into(),
-            description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y) in window-local screenshot pixels. \
+            description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y), or along a complete ordered `path` polyline, in window-local screenshot pixels. \
                           duration_ms (default 500) is the wall-clock budget; steps (default 20) interpolates intermediate \
                           WM_MOUSEMOVE events along the path. Background delivery does not steal focus; delivery_mode:\"foreground\" \
                           activates the target and refuses with foreground_unavailable, sending nothing, when another window still \
@@ -70,7 +175,7 @@ impl Tool for DragTool {
                           pen injection cannot carry live modifier-key state. When delivery_mode is omitted, \
                           allow_foreground_fallback:true permits this one call to use the foreground SendInput rung after \
                           the driver determines that no background route can deliver the stroke.".into(),
-            input_schema: json!({"type":"object","required":["from_x","from_y","to_x","to_y"],"properties":{
+            input_schema: json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]}],"properties":{
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "scope":{"type":"string","enum":["window","desktop"],"description":"Use desktop with no pid/window_id for screen-absolute coordinates."},
                 "pid":{"type":"integer","description":"Target process ID."},
@@ -79,6 +184,7 @@ impl Tool for DragTool {
                 "from_y":{"type":"number","description":"Drag-start Y in window-local screenshot pixels."},
                 "to_x":{"type":"number","description":"Drag-end X in window-local screenshot pixels."},
                 "to_y":{"type":"number","description":"Drag-end Y in window-local screenshot pixels."},
+                "path":{"type":"array","minItems":2,"maxItems":64,"description":"Optional complete ordered polyline including its start and end points. Points use the same coordinate frame as from/to. When endpoints are also provided they must match the first and last path points. Windows Cua+ extension.","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"}},"additionalProperties":false}},
                 "duration_ms":{"type":"integer","minimum":0,"maximum":10000,"description":"Wall-clock duration of drag path. Default: 500."},
                 "steps":{"type":"integer","minimum":1,"maximum":200,"description":"Number of intermediate WM_MOUSEMOVE events. Default: 20."},
                 "modifier": cua_driver_core::tool_schema::modifier_schema(),
@@ -93,6 +199,11 @@ impl Tool for DragTool {
     async fn invoke(&self, args: Value) -> ToolResult {
         use crate::input::delivery::{DeliveryMode, EventKind};
         use cua_driver_core::tool_args::ArgsExt;
+        let (args, path_local) = match normalize_drag_args(args) {
+            Ok(normalized) => normalized,
+            Err(error) => return error,
+        };
+        let mut path_local = path_local;
         let cursor_key = resolve_cursor_key(&args);
         if args.get("scope").and_then(Value::as_str) == Some("desktop")
             && args.get("pid").is_none()
@@ -114,27 +225,31 @@ impl Tool for DragTool {
                 Ok(hwnd) => hwnd,
                 Err(error) => return ToolResult::error(error.to_string()),
             };
+            let screen_path: Vec<(i32, i32)> = path_local.as_ref().map_or_else(
+                || vec![(from_x, from_y), (to_x, to_y)],
+                |path| {
+                    path.iter()
+                        .map(|(x, y)| (x.round() as i32, y.round() as i32))
+                        .collect()
+                },
+            );
+            let overlay_path: Vec<(f64, f64)> = screen_path
+                .iter()
+                .map(|(x, y)| (f64::from(*x), f64::from(*y)))
+                .collect();
             let native_drag = tokio::task::spawn_blocking(move || {
                 let modifier_refs: Vec<&str> = modifiers.iter().map(String::as_str).collect();
-                crate::input::mouse::send_drag_synthesized(
+                crate::input::mouse::send_drag_path_synthesized(
                     hwnd,
-                    from_x,
-                    from_y,
-                    to_x,
-                    to_y,
+                    &screen_path,
                     duration_ms,
                     steps,
                     button,
                     &modifier_refs,
                 )
             });
-            let visual_drag = track_overlay_drag(
-                cursor_key.clone(),
-                (f64::from(from_x), f64::from(from_y)),
-                (f64::from(to_x), f64::from(to_y)),
-                duration_ms,
-                steps,
-            );
+            let visual_drag =
+                track_overlay_drag_path(cursor_key.clone(), overlay_path, duration_ms, steps);
             let (native_drag, ()) = tokio::join!(native_drag, visual_drag);
             return match native_drag {
                 Ok(Ok(())) => ToolResult::text(format!(
@@ -200,7 +315,7 @@ impl Tool for DragTool {
                 _ => {
                     return ToolResult::error(
                         "from_x, from_y, to_x, and to_y are all required (window-local pixels).",
-                    )
+                    );
                 }
             };
 
@@ -219,6 +334,11 @@ impl Tool for DragTool {
                     from_y = wy;
                     to_x = wx2;
                     to_y = wy2;
+                    if let Some(path) = path_local.as_mut() {
+                        for point in path.iter_mut() {
+                            *point = ctx.zoom_to_window(point.0, point.1);
+                        }
+                    }
                 }
                 Err(refusal) => return refusal,
             }
@@ -231,6 +351,12 @@ impl Tool for DragTool {
             from_y *= ratio;
             to_x *= ratio;
             to_y *= ratio;
+            if let Some(path) = path_local.as_mut() {
+                for point in path.iter_mut() {
+                    point.0 *= ratio;
+                    point.1 *= ratio;
+                }
+            }
         }
 
         let hwnd = match hwnd_opt {
@@ -245,7 +371,7 @@ impl Tool for DragTool {
                     None => {
                         return ToolResult::error(format!(
                             "No windows found for pid {pid}. Provide window_id."
-                        ))
+                        ));
                     }
                 }
             }
@@ -256,6 +382,18 @@ impl Tool for DragTool {
         // not the client area top-left (see `bitmap_to_screen` doc).
         let (sx_from, sy_from) = bitmap_to_screen(hwnd, from_x as i32, from_y as i32);
         let (sx_to, sy_to) = bitmap_to_screen(hwnd, to_x as i32, to_y as i32);
+        let screen_path: Vec<(i32, i32)> = path_local.as_ref().map_or_else(
+            || vec![(sx_from, sy_from), (sx_to, sy_to)],
+            |path| {
+                path.iter()
+                    .map(|(x, y)| bitmap_to_screen(hwnd, x.round() as i32, y.round() as i32))
+                    .collect()
+            },
+        );
+        let overlay_path: Vec<(f64, f64)> = screen_path
+            .iter()
+            .map(|(x, y)| (f64::from(*x), f64::from(*y)))
+            .collect();
 
         // delivery_mode:"background" on WinUI3 / composition-hosted XAML: a
         // pointer drag can't both land and hold the contract — the content
@@ -282,8 +420,7 @@ impl Tool for DragTool {
             if allow_foreground_fallback {
                 foreground_fallback = true;
             } else {
-                if let Some(r) =
-                    winui3_background_gesture(&None, pid, hwnd, None, 1, &button).await
+                if let Some(r) = winui3_background_gesture(&None, pid, hwnd, None, 1, &button).await
                 {
                     return r;
                 }
@@ -318,21 +455,18 @@ impl Tool for DragTool {
                     y: sy_from as f64,
                 },
             );
+            let inject_path = screen_path.clone();
             let inj = tokio::task::spawn_blocking(move || {
-                crate::input::inject::inject_drag_screen(
+                crate::input::inject::inject_drag_path_screen(
                     target,
-                    sx_from,
-                    sy_from,
-                    sx_to,
-                    sy_to,
+                    &inject_path,
                     steps.max(8),
                     &btn,
                 )
             });
-            let visual_drag = track_overlay_drag(
+            let visual_drag = track_overlay_drag_path(
                 cursor_key.clone(),
-                (f64::from(sx_from), f64::from(sy_from)),
-                (f64::from(sx_to), f64::from(sy_to)),
+                overlay_path.clone(),
                 duration_ms,
                 steps,
             );
@@ -363,24 +497,21 @@ impl Tool for DragTool {
             let prev_fg_addr = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize
             };
+            let send_path = screen_path.clone();
             let send_result = tokio::task::spawn_blocking(move || {
                 let modifier_refs: Vec<&str> = modifiers.iter().map(String::as_str).collect();
-                crate::input::mouse::send_drag_synthesized_active(
+                crate::input::mouse::send_drag_path_synthesized_active(
                     hwnd,
-                    sx_from,
-                    sy_from,
-                    sx_to,
-                    sy_to,
+                    &send_path,
                     duration_ms,
                     steps,
                     &btn_fg,
                     &modifier_refs,
                 )
             });
-            let visual_drag = track_overlay_drag(
+            let visual_drag = track_overlay_drag_path(
                 cursor_key.clone(),
-                (f64::from(sx_from), f64::from(sy_from)),
-                (f64::from(sx_to), f64::from(sy_to)),
+                overlay_path.clone(),
                 duration_ms,
                 steps,
             );
@@ -478,28 +609,21 @@ impl Tool for DragTool {
         );
 
         let button_c = button.clone();
+        let post_path = screen_path.clone();
         let result = tokio::task::spawn_blocking(move || {
             // Screen-coord, deepest-child variant: routes the gesture to the
             // child control under the start point (e.g. a WinForms Panel),
             // not the top-level frame that would ignore it.
-            crate::input::mouse::post_drag_screen(
+            crate::input::mouse::post_drag_path_screen(
                 hwnd,
-                sx_from,
-                sy_from,
-                sx_to,
-                sy_to,
+                &post_path,
                 duration_ms,
                 steps,
                 &button_c,
             )
         });
-        let visual_drag = track_overlay_drag(
-            cursor_key.clone(),
-            (f64::from(sx_from), f64::from(sy_from)),
-            (f64::from(sx_to), f64::from(sy_to)),
-            duration_ms,
-            steps,
-        );
+        let visual_drag =
+            track_overlay_drag_path(cursor_key.clone(), overlay_path.clone(), duration_ms, steps);
         let (result, ()) = tokio::join!(result, visual_drag);
 
         match result {
@@ -526,7 +650,7 @@ impl Tool for DragTool {
 
 #[cfg(test)]
 mod drag_modifier_tests {
-    use super::DragTool;
+    use super::{DragTool, normalize_drag_args};
     use cua_driver_core::tool::Tool;
     use serde_json::json;
 
@@ -594,5 +718,79 @@ mod drag_modifier_tests {
             .as_ref()
             .and_then(|structured| structured["code"].as_str());
         assert_ne!(code, Some("background_unavailable"));
+    }
+
+    #[test]
+    fn drag_schema_advertises_polyline_path_extension() {
+        let tool = DragTool {
+            state: super::ToolState::new(None),
+        };
+        let schema = &tool.def().input_schema;
+        assert_eq!(schema["properties"]["path"]["type"], "array");
+        assert_eq!(schema["properties"]["path"]["minItems"], 2);
+        assert_eq!(schema["properties"]["path"]["maxItems"], 64);
+        assert!(schema["anyOf"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["required"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|key| key == "path"))
+            })
+        }));
+    }
+
+    #[test]
+    fn path_only_drag_args_are_normalized_to_legacy_endpoints() {
+        let (args, path) = normalize_drag_args(json!({
+            "pid": 123,
+            "path": [{"x": 10, "y": 20}, {"x": 30, "y": 80}, {"x": 90, "y": 20}]
+        }))
+        .expect("valid path");
+        assert_eq!(args.get("path"), None);
+        assert_eq!(args["from_x"], 10.0);
+        assert_eq!(args["from_y"], 20.0);
+        assert_eq!(args["to_x"], 90.0);
+        assert_eq!(args["to_y"], 20.0);
+        assert_eq!(
+            path.expect("path preserved"),
+            vec![(10.0, 20.0), (30.0, 80.0), (90.0, 20.0)]
+        );
+    }
+
+    #[test]
+    fn matching_explicit_endpoints_are_accepted_with_path() {
+        let (_, path) = normalize_drag_args(json!({
+            "from_x": 10, "from_y": 20, "to_x": 90, "to_y": 20,
+            "path": [{"x": 10, "y": 20}, {"x": 30, "y": 80}, {"x": 90, "y": 20}]
+        }))
+        .expect("matching endpoints");
+        assert_eq!(path.expect("path").len(), 3);
+    }
+
+    #[test]
+    fn mismatched_explicit_endpoints_are_refused_before_input() {
+        let error = normalize_drag_args(json!({
+            "from_x": 10, "from_y": 20, "to_x": 91, "to_y": 20,
+            "path": [{"x": 10, "y": 20}, {"x": 30, "y": 80}, {"x": 90, "y": 20}]
+        }))
+        .expect_err("mismatched endpoint must be invalid");
+        assert_eq!(error.is_error, Some(true));
+        assert_eq!(
+            error.structured_content.expect("structured")["code"],
+            "invalid_arguments"
+        );
+    }
+
+    #[test]
+    fn malformed_paths_are_refused_before_input() {
+        for path in [
+            json!([]),
+            json!([{"x": 1, "y": 2}]),
+            json!([{"x": 1, "y": 2}, {"x": 3}]),
+            json!([{"x": 1, "y": 2}, {"x": 3, "y": 4, "z": 5}]),
+        ] {
+            let error = normalize_drag_args(json!({"path": path}))
+                .expect_err("malformed path must be invalid");
+            assert_eq!(error.is_error, Some(true));
+        }
     }
 }

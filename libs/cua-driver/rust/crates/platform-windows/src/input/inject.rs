@@ -30,7 +30,7 @@
 //! Scope: left-button taps (single/double/triple). Right/middle have no clean
 //! touch mapping; callers fall back to their existing routing for those.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use core::ffi::c_void;
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::{
@@ -46,7 +46,7 @@ use windows::Win32::UI::Controls::{
     POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, keybd_event,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
@@ -54,10 +54,10 @@ use windows::Win32::UI::Input::Pointer::{
 };
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindow, LockSetForegroundWindow, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
-    WindowFromPoint, GA_ROOT, GWL_EXSTYLE, LSFW_LOCK, LSFW_UNLOCK, PT_PEN, PT_TOUCH,
-    WS_EX_NOACTIVATE,
+    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsWindow, LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, PT_PEN,
+    PT_TOUCH, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+    WindowFromPoint,
 };
 
 #[derive(Default)]
@@ -191,11 +191,7 @@ impl NoActivateGuard {
         unsafe {
             let root = {
                 let r = GetAncestor(hwnd, GA_ROOT);
-                if r.0.is_null() {
-                    hwnd
-                } else {
-                    r
-                }
+                if r.0.is_null() { hwnd } else { r }
             };
             let prev = GetWindowLongPtrW(root, GWL_EXSTYLE);
             let want = WS_EX_NOACTIVATE.0 as isize;
@@ -509,15 +505,15 @@ pub fn window_is_iconic(hwnd: u64) -> bool {
 mod task_view_desktop_tests {
     use super::*;
     use std::time::Instant;
-    use windows::core::{w, GUID};
     use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
-        RegisterClassW, ShowWindow, UnregisterClassW, MSG, PM_REMOVE, SW_SHOWNOACTIVATE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
+        PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow, UnregisterClassW,
         WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
+    use windows::core::{GUID, w};
 
     /// How long Explorer gets to act on a style change before we look.
     const SETTLE: Duration = Duration::from_millis(1500);
@@ -674,11 +670,16 @@ mod task_view_desktop_tests {
     }
 }
 
-/// One pen press-drag-release from screen `(sx0,sy0)` to `(sx1,sy1)`, with
-/// `steps` interpolated in-contact UPDATE points between the down and the up.
-/// A single synthetic pen device is created for the whole stroke. The barrel
-/// button is held when `barrel` is set (secondary-button drag).
-fn pen_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize, barrel: bool) -> Result<()> {
+/// One polyline pen press-drag-release. The path is complete screen-space
+/// input including its start and end; arc-length sampling preserves interior
+/// vertices exactly. A single synthetic pen device is created for the whole
+/// stroke. The barrel button is held when `barrel` is set (secondary drag).
+fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Result<()> {
+    if screen_path.len() < 2 {
+        bail!("pen drag path requires at least two points");
+    }
+    let (sx0, sy0) = screen_path[0];
+    let (sx1, sy1) = *screen_path.last().expect("non-empty pen path");
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
             .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(PEN): {e}"))?;
@@ -714,12 +715,8 @@ fn pen_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize, barrel: bool) 
         let mut res = InjectSyntheticPointerInput(dev, &[down]);
         // Interpolated in-contact moves so frameworks that gate drag-tracking on
         // motion (rather than a single down→up) see a continuous stroke.
-        let steps = steps.max(1);
-        for i in 1..=steps {
+        for (x, y) in crate::input::path::sample_polyline(screen_path, steps) {
             sleep(Duration::from_millis(8));
-            let t = i as f64 / steps as f64;
-            let x = sx0 + ((sx1 - sx0) as f64 * t).round() as i32;
-            let y = sy0 + ((sy1 - sy0) as f64 * t).round() as i32;
             let mv = mk(
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
                 x,
@@ -746,13 +743,20 @@ fn pen_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize, barrel: bool) 
 /// and promote it to mouse INTERNALLY, without the OS moving the system cursor.
 static TOUCH_DEV: Mutex<isize> = Mutex::new(0);
 
-/// One **touch** press-drag-release from screen `(sx0,sy0)` to `(sx1,sy1)` with
-/// `steps` interpolated in-contact moves, via the persistent [`TOUCH_DEV`].
+/// One polyline **touch** press-drag-release via the persistent [`TOUCH_DEV`].
 /// Unlike a pen (an absolute *cursor* device — injecting one drags the user's
 /// mouse pointer along), a touch contact from a standing digitizer is consumed
 /// as touch/stylus and does NOT move the user's cursor. Serialized on the
-/// single shared device (one stroke at a time across all sessions).
-fn touch_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize) -> Result<()> {
+/// single shared device (one stroke at a time across all sessions). Straight
+/// two-point strokes keep the historical very
+/// small sample budget to minimize cursor excursion on promoted-touch targets;
+/// polylines get a bounded but larger budget so corners are not erased.
+fn touch_drag_path(screen_path: &[(i32, i32)], steps: usize) -> Result<()> {
+    if screen_path.len() < 2 {
+        bail!("touch drag path requires at least two points");
+    }
+    let (sx0, sy0) = screen_path[0];
+    let (sx1, sy1) = *screen_path.last().expect("non-empty touch path");
     let mut dev_guard = TOUCH_DEV.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         // A non-pointer-aware window (WPF) makes the OS promote the PRIMARY touch
@@ -817,12 +821,13 @@ fn touch_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize) -> Result<()
             sy0,
         );
         let mut res = InjectSyntheticPointerInput(dev, &[down]);
-        let steps = steps.clamp(1, 3);
-        for i in 1..=steps {
+        let effective_steps = if screen_path.len() > 2 {
+            steps.clamp(1, 12)
+        } else {
+            steps.clamp(1, 3)
+        };
+        for (x, y) in crate::input::path::sample_polyline(screen_path, effective_steps) {
             sleep(Duration::from_millis(2));
-            let t = i as f64 / steps as f64;
-            let x = sx0 + ((sx1 - sx0) as f64 * t).round() as i32;
-            let y = sy0 + ((sy1 - sy0) as f64 * t).round() as i32;
             let mv = mk(
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
                 x,
@@ -868,6 +873,21 @@ pub fn inject_drag_screen(
     steps: usize,
     button: &str,
 ) -> Result<()> {
+    inject_drag_path_screen(target, &[(sx0, sy0), (sx1, sy1)], steps, button)
+}
+
+/// Polyline variant of [`inject_drag_screen`]. The complete screen-space path
+/// includes its start and end points.
+pub fn inject_drag_path_screen(
+    target: u64,
+    screen_path: &[(i32, i32)],
+    steps: usize,
+    button: &str,
+) -> Result<()> {
+    if screen_path.len() < 2 {
+        bail!("inject drag path requires at least two points");
+    }
+    let (sx0, sy0) = screen_path[0];
     if target == 0 {
         bail!("inject_drag_screen: null target window");
     }
@@ -910,9 +930,9 @@ pub fn inject_drag_screen(
     // touch equivalent, so fall back to a pen (rare).
     let stroke = |()| {
         if barrel {
-            pen_drag(sx0, sy0, sx1, sy1, steps, true)
+            pen_drag_path(screen_path, steps, true)
         } else {
-            touch_drag(sx0, sy0, sx1, sy1, steps)
+            touch_drag_path(screen_path, steps)
         }
     };
     // Chromium/GTK: pointer-aware, process injection in the background — hold

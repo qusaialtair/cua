@@ -16,6 +16,7 @@ pub mod delivery;
 pub mod inject;
 pub mod keyboard;
 pub mod mouse;
+pub mod path;
 
 pub(crate) use inject::{force_foreground_assisted, force_foreground_attached};
 pub use inject::{

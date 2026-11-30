@@ -7,29 +7,29 @@
 //! (via ChildWindowFromPointEx), so the message never reaches the top-level
 //! chrome that would call SetForegroundWindow in response to WM_LBUTTONDOWN.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use std::thread::sleep;
 use std::time::Duration;
-use windows::core::{Error, Owned};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-use windows::Win32::System::Diagnostics::Debug::{self, GetThreadContext, CONTEXT};
+use windows::Win32::System::Diagnostics::Debug::{self, CONTEXT, GetThreadContext};
 use windows::Win32::System::Threading;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_ESCAPE,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChildWindowFromPointEx, GetAncestor, GetClassLongPtrW, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongPtrW, PostMessageW, SetCursorPos, SetWindowPos, WindowFromPoint,
-    CS_DBLCLKS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GCL_STYLE,
-    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOPMOST,
+    CS_DBLCLKS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
+    GA_ROOT, GCL_STYLE, GWL_EXSTYLE, GetAncestor, GetClassLongPtrW, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOPMOST, WindowFromPoint,
 };
+use windows::core::{Error, Owned};
 
 const MK_LBUTTON: u32 = 0x0001;
 const MK_MBUTTON: u32 = 0x0010;
@@ -191,11 +191,7 @@ fn post_click_on(hwnd: HWND, x: i32, y: i32, count: usize, button: &str) -> Resu
     let prev_fg = unsafe { GetForegroundWindow() };
     let target_root = unsafe {
         let root = GetAncestor(hwnd, GA_ROOT);
-        if root.0.is_null() {
-            hwnd
-        } else {
-            root
-        }
+        if root.0.is_null() { hwnd } else { root }
     };
 
     // Posted pointer messages are normally non-activating, but WebView hosts can
@@ -305,7 +301,32 @@ pub fn post_drag_screen(
     steps: usize,
     button: &str,
 ) -> Result<()> {
+    post_drag_path_screen(
+        root,
+        &[(sx_from, sy_from), (sx_to, sy_to)],
+        duration_ms,
+        steps,
+        button,
+    )
+}
+
+/// Polyline variant of [`post_drag_screen`]. `screen_path` is the complete
+/// ordered path including its start and end points. Movement samples are
+/// distributed by arc length and interior vertices are preserved exactly, so
+/// canvas strokes can turn corners instead of collapsing to the endpoint chord.
+pub fn post_drag_path_screen(
+    root: u64,
+    screen_path: &[(i32, i32)],
+    duration_ms: u64,
+    steps: usize,
+    button: &str,
+) -> Result<()> {
+    if screen_path.len() < 2 {
+        anyhow::bail!("drag path requires at least two points");
+    }
     let root_hwnd = HWND(root as *mut _);
+    let (sx_from, sy_from) = screen_path[0];
+    let (sx_to, sy_to) = *screen_path.last().expect("non-empty drag path");
     let (target, c_from) = deepest_child(
         root_hwnd,
         POINT {
@@ -313,6 +334,16 @@ pub fn post_drag_screen(
             y: sy_from,
         },
     );
+    let client_path: Vec<(i32, i32)> = screen_path
+        .iter()
+        .map(|&(x, y)| {
+            let mut point = POINT { x, y };
+            unsafe {
+                let _ = ScreenToClient(target, &mut point);
+            }
+            (point.x, point.y)
+        })
+        .collect();
     let mut c_to = POINT { x: sx_to, y: sy_to };
     unsafe {
         let _ = ScreenToClient(target, &mut c_to);
@@ -326,9 +357,9 @@ pub fn post_drag_screen(
         _ => (WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON),
     };
     let wparam = WPARAM(mk_flag as usize);
-    let steps = steps.max(1);
-    let step_delay_ms = if steps > 1 {
-        duration_ms / steps as u64
+    let move_points = crate::input::path::sample_polyline(&client_path, steps);
+    let step_delay_ms = if move_points.len() > 1 {
+        duration_ms / move_points.len() as u64
     } else {
         duration_ms
     };
@@ -348,10 +379,7 @@ pub fn post_drag_screen(
         )?;
     }
     sleep(Duration::from_millis(CLICK_DELAY_MS));
-    for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let ix = c_from.x + ((c_to.x - c_from.x) as f64 * t).round() as i32;
-        let iy = c_from.y + ((c_to.y - c_from.y) as f64 * t).round() as i32;
+    for (ix, iy) in move_points {
         unsafe {
             PostMessageW(Some(target), WM_MOUSEMOVE, wparam, make_lparam(ix, iy))?;
         }
@@ -444,9 +472,9 @@ pub fn is_chromium_target_window(hwnd: u64) -> bool {
 /// surfaces support some UIA/top-level background routes that direct Chromium
 /// frames do not, so delivery policy needs to distinguish the two shapes.
 pub fn has_chromium_descendant(hwnd: u64) -> bool {
-    use windows::core::BOOL;
     use windows::Win32::Foundation::{FALSE, LPARAM, TRUE};
     use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+    use windows::core::BOOL;
 
     if hwnd == 0 {
         return false;
@@ -896,12 +924,29 @@ pub fn send_drag_synthesized(
     button: &str,
     modifiers: &[&str],
 ) -> Result<()> {
+    send_drag_path_synthesized(
+        target,
+        &[(sx_from, sy_from), (sx_to, sy_to)],
+        duration_ms,
+        steps,
+        button,
+        modifiers,
+    )
+}
+
+/// Desktop-scope polyline drag through the system input queue. The path is
+/// complete and screen-space, including its start and end points.
+pub fn send_drag_path_synthesized(
+    target: u64,
+    screen_path: &[(i32, i32)],
+    duration_ms: u64,
+    steps: usize,
+    button: &str,
+    modifiers: &[&str],
+) -> Result<()> {
     send_drag_synthesized_impl(
         target,
-        sx_from,
-        sy_from,
-        sx_to,
-        sy_to,
+        screen_path,
         duration_ms,
         steps,
         button,
@@ -933,12 +978,28 @@ pub fn send_drag_synthesized_active(
     button: &str,
     modifiers: &[&str],
 ) -> Result<()> {
+    send_drag_path_synthesized_active(
+        target,
+        &[(sx_from, sy_from), (sx_to, sy_to)],
+        duration_ms,
+        steps,
+        button,
+        modifiers,
+    )
+}
+
+/// Exact-window foreground polyline drag through the system input queue.
+pub fn send_drag_path_synthesized_active(
+    target: u64,
+    screen_path: &[(i32, i32)],
+    duration_ms: u64,
+    steps: usize,
+    button: &str,
+    modifiers: &[&str],
+) -> Result<()> {
     send_drag_synthesized_impl(
         target,
-        sx_from,
-        sy_from,
-        sx_to,
-        sy_to,
+        screen_path,
         duration_ms,
         steps,
         button,
@@ -955,16 +1016,18 @@ const DRAG_START_HIT_TEST_TIMEOUT: Duration = Duration::from_millis(150);
 #[allow(clippy::too_many_arguments)]
 fn send_drag_synthesized_impl(
     target: u64,
-    sx_from: i32,
-    sy_from: i32,
-    sx_to: i32,
-    sy_to: i32,
+    screen_path: &[(i32, i32)],
     duration_ms: u64,
     steps: usize,
     button: &str,
     modifiers: &[&str],
     activate: bool,
 ) -> Result<()> {
+    if screen_path.len() < 2 {
+        bail!("drag path requires at least two points");
+    }
+    let (sx_from, sy_from) = screen_path[0];
+    let (sx_to, sy_to) = *screen_path.last().expect("non-empty drag path");
     let target = HWND(target as *mut _);
     if target.0.is_null() {
         bail!("invalid target hwnd");
@@ -1016,9 +1079,9 @@ fn send_drag_synthesized_impl(
         },
     };
 
-    let steps = steps.max(1);
-    let step_delay_ms = if steps > 1 {
-        duration_ms / steps as u64
+    let move_points = crate::input::path::sample_polyline(screen_path, steps);
+    let step_delay_ms = if move_points.len() > 1 {
+        duration_ms / move_points.len() as u64
     } else {
         0
     };
@@ -1166,23 +1229,21 @@ fn send_drag_synthesized_impl(
             );
         }
 
-        // 2. Interpolate the path. SetCursorPos + MOUSEEVENTF_MOVE in lockstep
-        //    so both the visible cursor and the system input queue track the
-        //    same path — WPF's drag-handler watches GetKeyState during each
-        //    move event.
+        // 2. Interpolate the path through MOUSEEVENTF_MOVE alone. Do not
+        //    SetCursorPos to the same coordinate first: the pre-positioned
+        //    cursor makes the injected absolute move a no-op, so composition
+        //    canvas targets observe only the press/release chord. The move
+        //    input itself owns cursor motion here; WPF's drag-handler watches
+        //    GetKeyState during each move event.
         let mut moves_ok = true;
         let mut escape_interrupted = false;
         let mut cursor_at = (sx_from, sy_from);
-        for i in 1..=steps {
+        for &(x, y) in &move_points {
             if physical_escape_is_down() {
                 escape_interrupted = true;
                 break;
             }
-            let t = i as f64 / steps as f64;
-            let x = sx_from + ((sx_to - sx_from) as f64 * t).round() as i32;
-            let y = sy_from + ((sy_to - sy_from) as f64 * t).round() as i32;
             let (nx, ny) = norm(x, y);
-            let _ = SetCursorPos(x, y);
             cursor_at = (x, y);
             let mv = [make_input(nx, ny, MOUSEEVENTF_MOVE)];
             if SendInput(&mv, std::mem::size_of::<INPUT>() as i32) != 1 {
@@ -1365,7 +1426,7 @@ pub fn classify_nc_move_resize_hit(hit: isize) -> Option<&'static str> {
 /// then proceeds exactly as before this check existed.
 pub fn non_client_move_resize_hit(root: u64, sx: i32, sy: i32) -> Option<&'static str> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NCHITTEST,
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
     };
     if root == 0 {
         return None;
@@ -1437,23 +1498,23 @@ mod cursor_restore_tests {
 mod wheel_tests {
     use super::{post_click_on, posted_press_message, wheel_mouse_data};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::{Arc, mpsc};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
-    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-        GetWindowLongPtrW, PeekMessageW, RegisterClassW, SetWindowLongPtrW, UnregisterClassW,
-        CS_DBLCLKS, GWLP_USERDATA, MSG, PM_REMOVE, WINDOW_EX_STYLE, WM_LBUTTONDBLCLK,
+        CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, MSG, PM_REMOVE, PeekMessageW,
+        RegisterClassW, SetWindowLongPtrW, UnregisterClassW, WINDOW_EX_STYLE, WM_LBUTTONDBLCLK,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_POPUP,
     };
+    use windows::core::{HSTRING, PCWSTR, w};
 
     const TRACE_CAPACITY: usize = 1024;
     const PUMP_TIMEOUT: Duration = Duration::from_secs(10);
