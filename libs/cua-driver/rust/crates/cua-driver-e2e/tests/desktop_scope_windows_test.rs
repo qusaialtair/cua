@@ -33,6 +33,7 @@ use cua_driver_testkit::e2e::{
     OracleKind, Scope, Targeting,
 };
 use cua_driver_testkit::{harness_app, Driver, McpDriver};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 /// WPF harness app (built by `tests/fixtures/build/windows.ps1`). Path mirrors
 /// `shared/scenarios.json`'s `wpf.exe_relative_path`.
@@ -185,7 +186,18 @@ fn run_desktop_fixture_case(
             "could not foreground WPF fixture: {}",
             posture.text()
         );
-        std::thread::sleep(Duration::from_millis(300));
+        // Desktop-scope input depends on the activated target being foreground and visible. `bring_to_front`
+        // returns after requesting activation, not necessarily after Windows has
+        // completed the foreground transition; polling here avoids sending the
+        // first input while the previously foreground window still owns the desktop on a busy machine.
+        let foreground_deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { GetForegroundWindow() }.0 as u64 != wid {
+            assert!(
+                Instant::now() < foreground_deadline,
+                "WPF harness did not become foreground for desktop-scope input"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
         driver.start_behavior_recording();
         test(pid, wid, &window_session, &desktop_session, &mut driver);
         Observation::delivered_with_fixture_state(Vec::new())
