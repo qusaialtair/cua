@@ -73,6 +73,48 @@ fn compare_schema(path: &str, portable: &Value, live: &Value, violations: &mut V
             .filter(|key| !matches!(key.as_str(), "anyOf" | "oneOf")),
         violations,
     );
+    // Required-only live `anyOf` branches are the live schema's way of
+    // accepting several input shapes (for example endpoint drags, `path`, or
+    // `strokes`). Prove the narrow portable contract satisfies at least one
+    // branch by requiring every branch key at the same object level, then
+    // compare the shared base constraints. Other live unions remain fail-closed.
+    let mut live_effective = live.clone();
+    if let Some(branches) = live_object.get("anyOf").and_then(Value::as_array) {
+        let required_branch = |branch: &Value| -> Option<Vec<String>> {
+            let object = branch.as_object()?;
+            if object.keys().any(|key| {
+                key != "required" && !ANNOTATION_KEYWORDS.contains(&key.as_str())
+            }) {
+                return None;
+            }
+            object
+                .get("required")?
+                .as_array()?
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        };
+        let branches: Option<Vec<Vec<String>>> = branches.iter().map(required_branch).collect();
+        if let Some(branches) = branches {
+            let portable_required: BTreeSet<&str> = portable
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if !branches.iter().any(|branch| {
+                branch.iter().all(|required| portable_required.contains(required.as_str()))
+            }) {
+                violations.push(format!(
+                    "{path}: portable required fields do not satisfy any live required-only anyOf branch"
+                ));
+            }
+            if let Some(object) = live_effective.as_object_mut() {
+                object.remove("anyOf");
+            }
+        }
+    }
+    let live = &live_effective;
+    let live_object = live.as_object().expect("live object checked above");
     check_keywords(path, "live", live_object.keys(), violations);
 
     compare_type(path, portable, live, violations);
@@ -475,6 +517,14 @@ mod tests {
     }
 
     #[test]
+    fn live_required_only_anyof_accepts_a_narrower_portable_shape() {
+        let portable = json!({"type":"object","required":["from_x","from_y","to_x","to_y"],"properties":{"from_x":{"type":"number"}},"additionalProperties":false});
+        let live = json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]}],"properties":{"from_x":{"type":"number"},"path":{"type":"array"}},"additionalProperties":false});
+        assert!(schema_subset_violations(&portable, &live).is_empty());
+        let missing = json!({"type":"object","properties":{"from_x":{"type":"number"}},"additionalProperties":false});
+        assert!(!schema_subset_violations(&missing, &live).is_empty());
+    }
+
     fn additional_property_domain_must_be_accepted_live() {
         let portable = json!({ "type": "object" });
         let live = json!({ "type": "object", "additionalProperties": false });

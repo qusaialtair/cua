@@ -16,6 +16,10 @@ fn bool_schema(g: &mut SchemaGenerator) -> Schema {
 fn pid_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type":"integer", "minimum":1, "maximum":4294967295_u64})
 }
+fn skeleton_depth_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "integer", "minimum": 1, "maximum": 10 })
+}
+
 fn positive_integer_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type":"integer", "minimum":1})
 }
@@ -154,7 +158,7 @@ pub struct GetWindowStateInput {
     /// Rendered skeleton depth, 1 through 10 (default 3). This is a response
     /// projection; it does not replace `max_depth`, which bounds the UIA walk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "positive_integer_schema")]
+    #[schemars(schema_with = "skeleton_depth_schema")]
     #[uniffi(default = None)]
     pub skeleton_depth: Option<u32>,
     /// Opaque drill ref copied from a cut skeleton row. A drill re-identifies
