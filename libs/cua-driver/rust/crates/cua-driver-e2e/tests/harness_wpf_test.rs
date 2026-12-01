@@ -830,6 +830,23 @@ fn harness_wpf_left_click_px_background() {
 
         let ready_state = snapshot(&mut driver, pid, wid);
         let (x, y) = pixel_center(&ready_state, "border-click-target", bounds);
+        // A tree-only re-read must keep the unchanged window's screenshot frame.
+        // Regression guard: Windows previously published it without window-size
+        // metadata, so this read silently retired the frame and the next pixel
+        // action failed with screenshot_context_missing.
+        let tree_only = driver.call(
+            "get_window_state",
+            serde_json::json!({
+                "pid": pid as i64,
+                "window_id": wid,
+                "include_screenshot": false
+            }),
+        );
+        assert!(
+            !tree_only.is_error(),
+            "WPF tree-only re-read failed: {}",
+            tree_only.text()
+        );
         let geometry_probe = driver.call(
             "click",
             serde_json::json!({

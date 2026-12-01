@@ -528,6 +528,7 @@ impl Tool for GetWindowStateTool {
             window.width,
             window.height,
         ));
+        let window_size = Some((window.width as f64, window.height as f64));
         let app_name = tokio::task::spawn_blocking(move || {
             crate::win32::list_processes()
                 .into_iter()
@@ -850,12 +851,13 @@ impl Tool for GetWindowStateTool {
 
                     let (snapshot_id, replaced) = (!observation_only)
                         .then(|| {
-                            state.snapshots.publish_for_session(
+                            state.snapshots.publish_sized_for_session(
                                 pid as i32,
                                 hwnd,
                                 payload,
                                 session_id.as_deref(),
                                 screenshot_scale,
+                                window_size,
                             )
                         })
                         .flatten()
@@ -1015,19 +1017,20 @@ impl Tool for GetWindowStateTool {
                         hwnd,
                         session_id.as_deref(),
                         scale,
-                        None,
+                        window_size,
                     );
                     if refreshed.is_none() {
                         let payload = crate::uia::snapshot::UiaSnapshot::from_nodes(
                             &mut [],
                             crate::uia::snapshot::SnapshotKind::Uia,
                         );
-                        if let Some((_, replaced)) = state.snapshots.publish_for_session(
+                        if let Some((_, replaced)) = state.snapshots.publish_sized_for_session(
                             pid as i32,
                             hwnd,
                             payload,
                             session_id.as_deref(),
                             screenshot_scale,
+                            window_size,
                         ) {
                             invalidated.extend(replaced);
                         }
