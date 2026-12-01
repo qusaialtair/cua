@@ -76,13 +76,20 @@ def canvas_point(event: tk.Event, canvas: tk.Canvas) -> tuple[int, int]:
     )
 
 
-def oracle_state(selected: Optional[str], action_count: int) -> dict[str, object]:
+def oracle_state(
+    selected: Optional[str],
+    action_count: int,
+    event_count: int = 0,
+    last_event_pos: Optional[list[int]] = None,
+) -> dict[str, object]:
     return {
         "fixture": "visual-only-canvas/v1",
         "pid": os.getpid(),
         "ready": True,
         "selected": selected,
         "action_count": action_count,
+        "event_count": event_count,
+        "last_event_pos": last_event_pos,
     }
 
 
@@ -250,6 +257,8 @@ class VisualFixture:
         self.send_label_font_pixels = send_label_font_pixels(str(send_pixels))
         self.selected: Optional[str] = None
         self.action_count = 0
+        self.event_count = 0
+        self.last_event_pos: Optional[list[int]] = None
         self.root = tk.Tk()
         self.root.title(title)
         self.root.geometry(f"{WIDTH}x{HEIGHT}")
@@ -303,6 +312,8 @@ class VisualFixture:
 
     def on_click(self, event: tk.Event) -> str:
         x, y = canvas_point(event, self.canvas)
+        self.event_count += 1
+        self.last_event_pos = [x, y]
         selected = card_at(x, y)
         if selected is not None:
             self.selected = selected
@@ -319,7 +330,7 @@ class VisualFixture:
 
     def publish(self) -> None:
         try:
-            post_oracle(self.journal_url, oracle_state(self.selected, self.action_count))
+            post_oracle(self.journal_url, oracle_state(self.selected, self.action_count, self.event_count, self.last_event_pos))
         except OSError:
             self.root.after(100, self.publish)
 
