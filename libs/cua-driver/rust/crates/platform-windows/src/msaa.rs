@@ -12,19 +12,20 @@
 //! Bonus payoff: MSAA preserves the `ROLE_SYSTEM_BUTTONDROPDOWN` role (0x38)
 //! that Windows' built-in MSAA→UIA proxy collapses to a featureless
 //! `SplitButton` (no `ExpandCollapse` pattern, no separable dropdown child).
-//! For BUTTONDROPDOWN, this walker emits `actions=["invoke","expand"]` —
-//! the `click` tool routes `action:"expand"` to a right-edge SendInput
-//! click that opens the dropdown half (e.g. LO Writer "Font Color" → color
-//! picker) instead of just re-firing the press half.
+//! For BUTTONDROPDOWN, this walker emits `actions=["invoke","expand"]`.
+//! Background `invoke` uses `accDoDefaultAction`; strict-background `expand`
+//! refuses because MSAA has no background-safe dropdown action, while explicit
+//! foreground delivery clicks the right-edge dropdown half.
 //!
-//! Discovery context: `flash-repro/ia2_pixel_click.ps1` proved the path —
-//! `accLocation("Font Color")` → click `(rect.right - 4, center_y)` →
-//! `SALTMPSUBFRAME 'Font Color'` popup appears.
+//! Discovery context: `flash-repro/ia2_pixel_click.ps1` proved the foreground
+//! dropdown coordinate route — `accLocation("Font Color")` → click
+//! `(rect.right - 4, center_y)` → `SALTMPSUBFRAME 'Font Color'` popup appears.
 
 use std::ptr::null_mut;
 
 use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
 
@@ -280,6 +281,24 @@ unsafe fn walk(
     }
 }
 
+/// Invoke an MSAA element's default action through its retained `IAccessible`
+/// pointer. This is the background-safe semantic route: unlike a coordinate
+/// SendInput click it neither moves the user's pointer nor depends on the
+/// target's foreground/z-order state. The returned COM interface is held by
+/// the snapshot cache, so this function deliberately does not release it.
+pub fn do_default_action(element_ptr: usize) -> anyhow::Result<()> {
+    if element_ptr == 0 {
+        anyhow::bail!("MSAA element has no retained IAccessible pointer");
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let acc = std::mem::ManuallyDrop::new(IAccessible::from_raw(element_ptr as *mut _));
+        let self_var = VARIANT::from(0i32); // CHILDID_SELF
+        acc.accDoDefaultAction(&self_var)
+            .map_err(|error| anyhow::anyhow!("MSAA accDoDefaultAction failed: {error}"))
+    }
+}
+
 /// Extract i32 from a VARIANT — accRole returns VT_I4 in practice (sometimes
 /// VT_BSTR for custom roles, which we map to 0 = unknown).
 unsafe fn variant_to_i32(v: &VARIANT) -> Option<i32> {
@@ -332,9 +351,10 @@ fn role_to_control_type(role: i32) -> String {
 
 /// Compute `actions=[...]` for a MSAA element. Roles with a meaningful
 /// default action get `invoke`. Dropdown-flavored roles ALSO get `expand`
-/// so callers can address the dropdown half separately — the click tool
-/// routes `action:"expand"` to a right-edge SendInput click rather than
-/// just calling `accDoDefaultAction` (which fires the press half).
+/// so callers can address the dropdown half separately. The click tool uses
+/// `accDoDefaultAction` for background invocation, refuses strict-background
+/// expansion, and reserves the right-edge coordinate click for explicit
+/// foreground delivery.
 fn actions_for(role: i32, default_action: Option<&str>) -> Vec<String> {
     let has_action = default_action
         .map(|s| !s.trim().is_empty())

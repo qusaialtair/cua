@@ -240,8 +240,10 @@ impl Tool for ClickTool {
                 Windows-only convenience: `button: \"left\"|\"right\"|\"middle\"` switches \
                 the mouse button (Swift exposes right-click as a separate `right_click` \
                 tool). `action: \"expand\"` on an `element_token` opens the element \
-                through UIA ExpandCollapsePattern (the dropdown half of an MSAA split \
-                button); other actions use the default invoke. `debug_image_out` isn't \
+                through UIA ExpandCollapsePattern. For MSAA split buttons, omitting \
+                `action` performs the default action through a background-safe MSAA action; \
+                `action:\"expand\"` requires explicit foreground delivery because MSAA \
+                has no background-safe expansion action. `debug_image_out` isn't \
                 supported yet.".into(),
             input_schema: json!({
                 "type":"object","properties":{
@@ -250,7 +252,7 @@ impl Tool for ClickTool {
                     "window_id":{"type":"integer","description":"HWND of the target window. Omit when element_token is supplied (the token carries it)."},
                     "element_token": cua_driver_core::tool_schema::element_token_schema(),
                     "element_index": cua_driver_core::tool_schema::element_index_schema(),
-                    "action":{"type":"string","description":"Accessibility action for an element_token target. \"expand\" opens the element through UIA ExpandCollapsePattern, or clicks the dropdown half of an MSAA split button. Omit for the default invoke."},
+                    "action":{"type":"string","description":"Accessibility action for an element_token target. \"expand\" opens the element through UIA ExpandCollapsePattern. MSAA split-button expansion requires explicit foreground delivery. Omit for the background-safe MSAA default action."},
                     "capture_id":{"type":"string","minLength":1,"description":"Optional ID from get_window_state or get_desktop_state. When present, x and y are admitted against that exact capture and the ID is consumed before native dispatch."},
                     "x":{"type":"number","description":"X in window-local screenshot pixels — same space as the PNG get_window_state returns. Must be provided together with y."},
                     "y":{"type":"number","description":"Y in window-local screenshot pixels. Must be provided together with x."},
@@ -531,15 +533,12 @@ impl Tool for ClickTool {
         if let Some(idx) = elem_idx {
             // ── MSAA dispatch (SAL/VCL targets) ────────────────────────────
             // For MSAA elements, route by role:
-            //   - `action:"expand"` on BUTTONDROPDOWN → SendInput at the
-            //     cached rect's right-edge (the dropdown arrow half).
-            //     Opens the picker (e.g. LO Writer Font Color → SALTMPSUBFRAME).
-            //   - default action / `"invoke"` → SendInput at center
-            //     (matches `accDoDefaultAction` semantics for VCL controls
-            //     and works through delivery_mode:"foreground"). We DO NOT call
-            //     `accDoDefaultAction` here because LO's MSAA impl applies
-            //     the change asynchronously and returns S_OK either way,
-            //     so the visible behavior is the same as a center click.
+            //   - strict/default background `invoke` → `accDoDefaultAction`, the
+            //     semantic route that does not move the user's pointer.
+            //   - strict/default background `action:"expand"` → structured refusal:
+            //     MSAA has no background-safe dropdown action. Explicit foreground
+            //     delivery uses SendInput at the cached rect's right-edge (the
+            //     dropdown arrow half) and opens the picker.
             if let Some((SnapshotKind::Msaa, role)) = admitted
                 .as_ref()
                 .map(|element| (element.kind, element.msaa_role))
@@ -558,6 +557,51 @@ impl Tool for ClickTool {
                             | ROLE_SPLITBUTTON
                     )
                 );
+                if want_expand && !is_dropdown_role {
+                    return ToolResult::error(format!(
+                        "action:\"expand\" requested for MSAA element [{idx}] \
+                         but its role ({role:?}) is not a dropdown button. \
+                         Use action:\"invoke\" or omit the action arg."
+                    ));
+                }
+                if delivery.is_background() {
+                    if want_expand {
+                        return crate::input::delivery::background_unavailable_error_with_cause(
+                            hwnd,
+                            EventKind::MouseClick,
+                            concat!(
+                                "MSAA dropdown expansion has no background-safe accessible action; ",
+                                "the only effective Windows route is a coordinate click under live ",
+                                "pointer state. Retry this action with delivery_mode:\"foreground\"."
+                            ),
+                        );
+                    }
+                    let element_ptr = admitted
+                        .as_ref()
+                        .map(|element| element.as_ptr())
+                        .unwrap_or(0);
+                    let invoked = tokio::task::spawn_blocking({
+                        let admitted = admitted.clone();
+                        move || {
+                            let _admission = &admitted;
+                            crate::msaa::do_default_action(element_ptr)
+                        }
+                    })
+                    .await;
+                    return match invoked {
+                        Ok(Ok(())) => background_element_click_result(
+                            format!("✅ Performed MSAA default action on [{idx}] (background, no foreground swap)."),
+                            ActionTransport::WindowsMsaaAction,
+                            Vec::new(),
+                        ),
+                        Ok(Err(error)) => crate::input::delivery::background_unavailable_error_with_cause(
+                            hwnd,
+                            EventKind::MouseClick,
+                            &format!("MSAA accDoDefaultAction failed before input was delivered: {error}"),
+                        ),
+                        Err(error) => ToolResult::error(format!("Task error: {error}")),
+                    };
+                }
                 let (tx, ty) = if want_expand && is_dropdown_role {
                     match admitted.as_ref().and_then(|element| element.rect) {
                         Some((_l, t, r, b)) => {
@@ -575,12 +619,6 @@ impl Tool for ClickTool {
                             ));
                         }
                     }
-                } else if want_expand && !is_dropdown_role {
-                    return ToolResult::error(format!(
-                        "action:\"expand\" requested for MSAA element [{idx}] \
-                         but its role ({role:?}) is not a dropdown button. \
-                         Use action:\"invoke\" or omit the action arg."
-                    ));
                 } else {
                     match admitted.as_ref().map(|element| element.center) {
                         Some(v) => v,
@@ -623,21 +661,14 @@ impl Tool for ClickTool {
                     windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize
                 };
                 let mods_owned = modifiers.clone();
-                let activate = delivery == DeliveryMode::Foreground;
                 let send_result = tokio::task::spawn_blocking({
                     let admitted = admitted.clone();
                     move || {
                         let _admission = &admitted;
                         let mod_refs: Vec<&str> = mods_owned.iter().map(String::as_str).collect();
-                        if activate {
-                            crate::input::send_click_synthesized_active_mods(
-                                hwnd, tx, ty, count, &btn_fg, &mod_refs,
-                            )
-                        } else {
-                            crate::input::send_click_synthesized_mods(
-                                hwnd, tx, ty, count, &btn_fg, &mod_refs,
-                            )
-                        }
+                        crate::input::send_click_synthesized_active_mods(
+                            hwnd, tx, ty, count, &btn_fg, &mod_refs,
+                        )
                     }
                 })
                 .await;

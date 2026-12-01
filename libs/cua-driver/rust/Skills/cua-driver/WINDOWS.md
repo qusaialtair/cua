@@ -650,6 +650,13 @@ Properties:
   `accessibility` means UIA/MSAA and `synthetic_events` means the
   targeted event fallback. Do not parse the human-readable text.
 
+MSAA-backed VCL/LibreOffice elements use the same background-first rule, but
+their semantic transport is `accDoDefaultAction` rather than a coordinate
+click. Strict-background `action:"expand"` on an MSAA split button is refused
+when the element exposes no background-safe expansion action; retry that exact
+action with `delivery_mode:"foreground"` only when the user authorizes visible
+control.
+
 This is the right path for **any** "click button N" or "click checkbox Y"
 intent. For a known application-menu hierarchy, prefer `invoke_menu`:
 

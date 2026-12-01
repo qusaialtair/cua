@@ -177,7 +177,8 @@ fn harness_lo_vcl_font_color_expand_opens_picker() {
         "get_window_state",
         serde_json::json!({
             "pid": pid as i64, "window_id": wid,
-            "capture_mode": "ax", "query": "Font Color"
+            "capture_mode": "ax", "query": "Font Color",
+            "max_elements": 3000, "timeout_ms": 20000
         }),
     );
     let text = snap.text();
@@ -211,7 +212,8 @@ fn harness_lo_vcl_font_color_expand_opens_picker() {
         serde_json::json!({
             "pid": pid as i64, "window_id": wid,
             "element_token": snap.element_token(idx),
-            "action": "expand"
+            "action": "expand",
+            "delivery_mode": "foreground"
         }),
     );
     let resp_text = resp.text();
@@ -257,5 +259,183 @@ fn harness_lo_vcl_font_color_expand_opens_picker() {
          new_windows={new_wins:?}. The right-edge dispatch may have hit the \
          wrong pixel (LO's toolbar scaled differently?) or the picker spawned \
          as a child window instead of a top-level."
+    );
+}
+
+fn element_index_from_line(lines: &str, needle: &str) -> u64 {
+    let line = lines
+        .lines()
+        .find(|line| line.contains(needle) && line.contains('['))
+        .unwrap_or_else(|| panic!("element containing {needle:?} not found in tree"));
+    let start = line.find('[').expect("element_index bracket open");
+    let end = line[start..]
+        .find(']')
+        .expect("element_index bracket close")
+        + start;
+    line[start + 1..end]
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("could not parse element_index from line {line:?}"))
+}
+
+#[cfg(target_os = "windows")]
+fn cursor_pos() -> (i32, i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut point = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut point);
+    }
+    (point.x, point.y)
+}
+
+#[cfg(target_os = "windows")]
+fn foreground_hwnd() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe { GetForegroundWindow().0 as isize }
+}
+
+/// Strict background MSAA input must use the semantic `accDoDefaultAction`
+/// route when one exists and refuse dropdown expansion when none exists.
+/// This is the Windows analogue of the cross-platform AX-action contract: the
+/// driver must not borrow the hardware cursor merely because a coordinate
+/// click would mechanically work.
+#[test]
+#[ignore]
+fn harness_lo_vcl_msaa_background_semantics_and_expand_refusal() {
+    let mut fx = setup();
+    let (pid, wid) = (fx.writer_pid, fx.writer_wid);
+    let driver = &mut fx.driver;
+
+    let snap = driver.call(
+        "get_window_state",
+        serde_json::json!({
+            "pid": pid as i64, "window_id": wid,
+            "capture_mode": "ax", "max_elements": 3000, "timeout_ms": 20000
+        }),
+    );
+    let text = snap.text();
+    let font_color_idx = element_index_from_line(&text, "\"Font Color\"");
+    let spreadsheet_idx = element_index_from_line(&text, "MenuItem \"Spreadsheet\"");
+
+    let before_windows = driver.call("list_windows", serde_json::json!({"pid": pid as i64}));
+    let before_ids: std::collections::HashSet<u64> = before_windows.structured()["windows"]
+        .as_array()
+        .map(|windows| {
+            windows
+                .iter()
+                .filter_map(|w| w["window_id"].as_u64())
+                .collect()
+        })
+        .unwrap_or_default();
+    let cursor_before = cursor_pos();
+    let foreground_before = foreground_hwnd();
+
+    let strict_expand = driver.call(
+        "click",
+        serde_json::json!({
+            "pid": pid as i64, "window_id": wid,
+            "element_token": snap.element_token(font_color_idx),
+            "action": "expand",
+            "delivery_mode": "background"
+        }),
+    );
+    assert!(
+        strict_expand.is_error(),
+        "strict expand unexpectedly succeeded: {}",
+        strict_expand.text()
+    );
+    let structured = strict_expand.structured();
+    assert_eq!(structured["code"].as_str(), Some("background_unavailable"));
+    assert_eq!(structured["effect"].as_str(), Some("refused"));
+    assert!(
+        structured["cause"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no background-safe accessible action"),
+        "missing MSAA expand cause: {structured:?}"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        cursor_pos(),
+        cursor_before,
+        "strict expand moved the cursor"
+    );
+    assert_eq!(
+        foreground_hwnd(),
+        foreground_before,
+        "strict expand changed foreground"
+    );
+    let after_refusal = driver.call("list_windows", serde_json::json!({"pid": pid as i64}));
+    let refusal_ids: std::collections::HashSet<u64> = after_refusal.structured()["windows"]
+        .as_array()
+        .map(|windows| {
+            windows
+                .iter()
+                .filter_map(|w| w["window_id"].as_u64())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        refusal_ids, before_ids,
+        "strict expand opened a window despite refusing"
+    );
+
+    let invoke = driver.call(
+        "click",
+        serde_json::json!({
+            "pid": pid as i64, "window_id": wid,
+            "element_token": snap.element_token(spreadsheet_idx),
+            "delivery_mode": "background"
+        }),
+    );
+    assert!(
+        !invoke.is_error(),
+        "strict MSAA invoke failed: {}",
+        invoke.text()
+    );
+    assert!(
+        invoke.text().contains("MSAA default action"),
+        "invoke did not use the MSAA semantic route: {}",
+        invoke.text()
+    );
+    assert_eq!(cursor_pos(), cursor_before, "MSAA invoke moved the cursor");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let mut calc_seen = false;
+    while std::time::Instant::now() <= deadline {
+        let after = driver.call("list_windows", serde_json::json!({"pid": pid as i64}));
+        calc_seen = after.structured()["windows"]
+            .as_array()
+            .map(|windows| {
+                windows.iter().any(|w| {
+                    w["window_id"]
+                        .as_u64()
+                        .is_some_and(|id| !before_ids.contains(&id))
+                        && w["title"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("LibreOffice Calc")
+                })
+            })
+            .unwrap_or(false);
+        if calc_seen {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(
+        calc_seen,
+        "MSAA invoke did not open the Spreadsheet document"
+    );
+    assert_eq!(
+        cursor_pos(),
+        cursor_before,
+        "MSAA invoke moved the cursor after the document opened"
+    );
+    assert_eq!(
+        foreground_hwnd(),
+        foreground_before,
+        "MSAA invoke changed foreground ownership after the document opened"
     );
 }
