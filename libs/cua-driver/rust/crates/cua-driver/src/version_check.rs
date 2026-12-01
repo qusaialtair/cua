@@ -546,6 +546,10 @@ fn format_banner(
 /// privacy-preserving off by default; an explicit env/config opt-in turns the
 /// check on and an explicit opt-out keeps it off.
 fn is_enabled() -> bool {
+    is_enabled_with_config_path(cua_driver_core::config_file::default_config_path())
+}
+
+fn is_enabled_with_config_path(config_path: Option<PathBuf>) -> bool {
     if is_prerelease(env!("CARGO_PKG_VERSION"))
         && crate::release_channel::ReleaseChannel::from_version(env!("CARGO_PKG_VERSION"))
             != Some(crate::release_channel::ReleaseChannel::Nightly)
@@ -555,22 +559,18 @@ fn is_enabled() -> bool {
     if let Some(value) = parse_env_bool(ENV_UPDATE_CHECK) {
         return value;
     }
-    if let Some(value) = read_config_flag() {
+    if let Some(value) = read_config_flag(config_path) {
         return value;
     }
     false
 }
 
-/// Read the `update_check_enabled` flag out of the same JSON config file
-/// the `cua-driver config set` subcommand writes to. Returns `None` when
+/// Read the `update_check_enabled` flag out of the same canonical JSON config
+/// file the `cua-driver config set` subcommand writes to. Returns `None` when
 /// the file is missing, unreadable, or doesn't have the key.
-fn read_config_flag() -> Option<bool> {
-    // Resolve through the binary's own installation namespace rather than the
-    // platform crates' canonical helper: unit tests use thread-local
-    // environment overrides, and explicitly installed source builds use the
-    // separate `cua-driver-local` namespace.
-    let path = crate::bundle::app_paths().config_file?;
-    let raw = std::fs::read_to_string(&path).ok()?;
+fn read_config_flag(config_path: Option<PathBuf>) -> Option<bool> {
+    let path = config_path?;
+    let raw = std::fs::read_to_string(path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
     json.get(cua_driver_core::config_file::UPDATE_CHECK_ENABLED_KEY)
         .and_then(|value| value.as_bool())
@@ -1442,7 +1442,7 @@ mod tests {
             // ships as "0.1.3", a stable release — see workspace Cargo.toml).
             // The env var is unset, so the config flag is the only signal.
             assert!(
-                !is_enabled(),
+                !is_enabled_with_config_path(Some(cfg_dir.join("config.json"))),
                 "persisted update_check_enabled=false must disable the check"
             );
         });
@@ -1456,7 +1456,9 @@ mod tests {
         with_isolated_home(|home| {
             // Case A: no config file at all → privacy-preserving off.
             assert!(
-                !is_enabled(),
+                !is_enabled_with_config_path(Some(
+                    home.join(".cua-driver").join("config.json")
+                )),
                 "no config file + stable version + no env opt-in → disabled"
             );
 
@@ -1469,7 +1471,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                is_enabled(),
+                is_enabled_with_config_path(Some(cfg_dir.join("config.json"))),
                 "explicit update_check_enabled=true must opt in"
             );
         });
