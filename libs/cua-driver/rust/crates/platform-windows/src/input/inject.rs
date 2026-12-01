@@ -56,7 +56,7 @@ use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, LSFW_LOCK, LSFW_UNLOCK,
-    LockSetForegroundWindow, PT_PEN, PT_TOUCH, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+    LockSetForegroundWindow, PT_PEN, PT_TOUCH, SetForegroundWindow, SetWindowLongPtrW, WS_EX_NOACTIVATE,
     WindowFromPoint,
 };
 
@@ -794,6 +794,27 @@ mod task_view_desktop_tests {
     }
 }
 
+/// Restore a cursor displaced by an absolute-pointer drag only while the
+/// current position is still owned by that stroke. Synthetic pen/touch input
+/// can be promoted asynchronously, so probe a second time after a successful
+/// restore; a later user/application move is deliberately left alone.
+fn restore_owned_cursor_after_drag(prev_cursor: POINT, injected_path: &[(i32, i32)]) {
+    let first = crate::input::mouse::restore_cursor_if_still_on_injected_path(
+        prev_cursor,
+        injected_path,
+    );
+    if matches!(
+        first,
+        crate::input::mouse::CursorRestoreOutcome::Restored
+    ) {
+        sleep(Duration::from_millis(12));
+        let _ = crate::input::mouse::restore_cursor_if_still_on_injected_path(
+            prev_cursor,
+            injected_path,
+        );
+    }
+}
+
 /// One polyline pen press-drag-release. The path is complete screen-space
 /// input including its start and end; arc-length sampling preserves interior
 /// vertices exactly. A single synthetic pen device is created for the whole
@@ -804,6 +825,8 @@ fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Resu
     }
     let (sx0, sy0) = screen_path[0];
     let (sx1, sy1) = *screen_path.last().expect("non-empty pen path");
+    let mut prev_cursor = POINT::default();
+    let prev_cursor_valid = unsafe { GetCursorPos(&mut prev_cursor) }.is_ok();
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
             .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(PEN): {e}"))?;
@@ -839,7 +862,11 @@ fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Resu
         let mut res = InjectSyntheticPointerInput(dev, &[down]);
         // Interpolated in-contact moves so frameworks that gate drag-tracking on
         // motion (rather than a single down→up) see a continuous stroke.
-        for (x, y) in crate::input::path::sample_polyline(screen_path, steps) {
+        let move_samples = crate::input::path::sample_polyline(screen_path, steps);
+        let mut ownership_path = Vec::with_capacity(move_samples.len() + 1);
+        ownership_path.push((sx0, sy0));
+        ownership_path.extend(move_samples.iter().copied());
+        for &(x, y) in &move_samples {
             sleep(Duration::from_millis(8));
             let mv = mk(
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
@@ -853,6 +880,9 @@ fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Resu
         let up = mk(POINTER_FLAG_UP, sx1, sy1);
         res = res.and(InjectSyntheticPointerInput(dev, &[up]));
         DestroySyntheticPointerDevice(dev);
+        if prev_cursor_valid {
+            restore_owned_cursor_after_drag(prev_cursor, &ownership_path);
+        }
         res.map_err(|e| StrokeInterrupted(format!("InjectSyntheticPointerInput(pen drag): {e}")))?;
     }
     Ok(())
@@ -950,7 +980,11 @@ fn touch_drag_path(screen_path: &[(i32, i32)], steps: usize) -> Result<()> {
         } else {
             steps.clamp(1, 3)
         };
-        for (x, y) in crate::input::path::sample_polyline(screen_path, effective_steps) {
+        let move_samples = crate::input::path::sample_polyline(screen_path, effective_steps);
+        let mut ownership_path = Vec::with_capacity(move_samples.len() + 1);
+        ownership_path.push((sx0, sy0));
+        ownership_path.extend(move_samples.iter().copied());
+        for &(x, y) in &move_samples {
             sleep(Duration::from_millis(2));
             let mv = mk(
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
@@ -962,15 +996,14 @@ fn touch_drag_path(screen_path: &[(i32, i32)], steps: usize) -> Result<()> {
         sleep(Duration::from_millis(2));
         let up = mk(POINTER_FLAG_UP, sx1, sy1);
         res = res.and(InjectSyntheticPointerInput(dev, &[up]));
-        // Snap the cursor back to where the user left it. The OS processes the
-        // promoted mouse messages slightly after injection, so a single restore
-        // right after the `up` can be overrun by that late move — settle briefly,
-        // then restore, and restore once more to win the race. No-op for
-        // pointer-aware targets (Chromium) that never moved the cursor.
+        // Restore only cursor movement still owned by this stroke. The OS can
+        // process promoted mouse messages slightly after injection, so a first
+        // restore can be overrun by that late move; probe once more after a
+        // restored stroke. A later user/application move is deliberately left
+        // alone. Pointer-aware targets (Chromium) never move the cursor, making
+        // this a no-op.
         if have_cpos {
-            let _ = SetCursorPos(cpos.x, cpos.y);
-            sleep(Duration::from_millis(12));
-            let _ = SetCursorPos(cpos.x, cpos.y);
+            restore_owned_cursor_after_drag(cpos, &ownership_path);
         }
         // device intentionally NOT destroyed — see TOUCH_DEV.
         res.map_err(|e| {

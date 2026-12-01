@@ -899,6 +899,12 @@ fn cursor_still_at_injected_click(x: i32, y: i32, click_x: i32, click_y: i32) ->
     x.abs_diff(click_x) <= 2 && y.abs_diff(click_y) <= 2
 }
 
+fn cursor_still_on_injected_path(x: i32, y: i32, injected_path: &[(i32, i32)]) -> bool {
+    injected_path
+        .iter()
+        .any(|&(px, py)| cursor_still_at_injected_click(x, y, px, py))
+}
+
 pub(crate) enum CursorRestoreOutcome {
     Restored,
     CursorMoved,
@@ -914,19 +920,31 @@ pub(crate) fn restore_cursor_if_still_at_injected_point(
     injected_x: i32,
     injected_y: i32,
 ) -> CursorRestoreOutcome {
+    restore_cursor_if_still_on_injected_path(prev, &[(injected_x, injected_y)])
+}
+
+/// Restore `prev` only while the cursor remains on a point this driver injected.
+/// Drag input can be interrupted before its final endpoint, so ownership must
+/// be checked against the complete injected move path rather than only the
+/// intended destination. If the user or another app moved elsewhere in the
+/// meantime, that later movement wins and the cursor is left there.
+pub(crate) fn restore_cursor_if_still_on_injected_path(
+    prev: POINT,
+    injected_path: &[(i32, i32)],
+) -> CursorRestoreOutcome {
     unsafe {
-        // SendInput is queued rather than synchronous. Give a final injected
-        // move a short chance to materialize before treating a mismatch as a
-        // later user/app move; in the common case the first probe already
-        // matches and there is no added latency.
+        // SendInput/promoted pointer input is queued rather than synchronous.
+        // Give a final injected move a short chance to materialize before
+        // treating a mismatch as a later user/app move; in the common case the
+        // first probe already matches and there is no added latency.
         let mut current = POINT::default();
         let mut saw_position = false;
-        let mut at_injected_point = false;
+        let mut on_injected_path = false;
         for attempt in 0..5 {
             if GetCursorPos(&mut current).is_ok() {
                 saw_position = true;
-                if cursor_still_at_injected_click(current.x, current.y, injected_x, injected_y) {
-                    at_injected_point = true;
+                if cursor_still_on_injected_path(current.x, current.y, injected_path) {
+                    on_injected_path = true;
                     break;
                 }
             }
@@ -937,7 +955,7 @@ pub(crate) fn restore_cursor_if_still_at_injected_point(
         if !saw_position {
             return CursorRestoreOutcome::PositionUnavailable;
         }
-        if !at_injected_point {
+        if !on_injected_path {
             return CursorRestoreOutcome::CursorMoved;
         }
         match SetCursorPos(prev.x, prev.y) {
@@ -1805,7 +1823,7 @@ mod click_partial_input_tests {
 mod cursor_restore_tests {
     use super::{
         cursor_restore_suffix, cursor_restore_uncertainty, cursor_still_at_injected_click,
-        CursorRestoreOutcome,
+        cursor_still_on_injected_path, CursorRestoreOutcome,
     };
 
     #[test]
@@ -1815,6 +1833,16 @@ mod cursor_restore_tests {
         assert!(!cursor_still_at_injected_click(-97, 200, -100, 200));
         assert!(!cursor_still_at_injected_click(-100, 203, -100, 200));
         assert!(!cursor_still_at_injected_click(i32::MIN, 0, i32::MAX, 0));
+    }
+
+    #[test]
+    fn restore_accepts_any_still_owned_point_on_an_injected_drag_path() {
+        let path = [(10, 10), (20, 10), (30, 10)];
+        assert!(cursor_still_on_injected_path(20, 11, &path));
+        assert!(cursor_still_on_injected_path(31, 10, &path));
+        assert!(!cursor_still_on_injected_path(20, 14, &path));
+        assert!(!cursor_still_on_injected_path(80, 10, &path));
+        assert!(!cursor_still_on_injected_path(20, 10, &[]));
     }
 
     #[test]
