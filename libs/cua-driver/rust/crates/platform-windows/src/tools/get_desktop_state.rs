@@ -48,7 +48,7 @@ impl Tool for GetDesktopStateTool {
                 "properties": {
                     "session": cua_driver_core::tool_schema::session_schema(),
                     "screenshot_out_file": { "type": "string", "description": "Write the image here instead of base64." },
-                    "format": { "type": "string", "enum": ["png", "jpeg"], "description": "Screenshot encoding. Default png; jpeg is smaller for vision transport." },
+                    "format": { "type": "string", "enum": ["png", "jpeg"], "description": "Screenshot encoding. Default png. PNG is exact and often as small or smaller for flat UI/text; jpeg is lossy but can be much smaller for continuous-tone or photographic content." },
                     "quality": { "type": "integer", "minimum": 1, "maximum": 95, "description": "JPEG quality, default 85. Applies only with format jpeg." },
                     "max_image_dimension": cua_driver_core::tool_schema::desktop_max_image_dimension_schema()
                 },
@@ -267,5 +267,11 @@ mod desktop_scope_tests {
             "must not accept window_id"
         );
         assert_eq!(d.input_schema["additionalProperties"], json!(false));
+        let description = d.input_schema["properties"]["format"]["description"]
+            .as_str()
+            .expect("format description");
+        assert!(description.contains("flat UI/text"));
+        assert!(description.contains("continuous-tone"));
+        assert!(!description.contains("jpeg is smaller"));
     }
 }

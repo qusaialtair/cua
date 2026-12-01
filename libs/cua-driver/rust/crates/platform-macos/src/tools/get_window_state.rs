@@ -70,7 +70,7 @@ fn def() -> &'static ToolDef {
                 "screenshot_format": {
                     "type": "string",
                     "enum": ["png", "jpeg"],
-                    "description": "Encoding of the returned screenshot. Default \"png\". \"jpeg\" is smaller, drops alpha, and mints no capture_id (capture_id-bound tools need a PNG read); pixel coordinates are unchanged."
+                    "description": "Encoding of the returned screenshot. Default \"png\". PNG is exact and often as small or smaller for flat UI/text; \"jpeg\" is lossy but can be much smaller for continuous-tone or photographic content. JPEG drops alpha and mints no capture_id (capture_id-bound tools need a PNG read); pixel coordinates are unchanged."
                 },
                 "screenshot_quality": {
                     "type": "integer",
@@ -1623,6 +1623,12 @@ mod window_scope_contract_tests {
                 && d.description.contains("include_screenshot:false"),
             "description must document the both-false error"
         );
+        let encoding = props["screenshot_format"]["description"]
+            .as_str()
+            .expect("screenshot_format description");
+        assert!(encoding.contains("flat UI/text"));
+        assert!(encoding.contains("continuous-tone"));
+        assert!(!encoding.contains("\"jpeg\" is smaller"));
     }
 
     #[test]

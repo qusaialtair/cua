@@ -459,7 +459,7 @@ impl Tool for GetWindowStateTool {
                 "include_accessibility_tree":{"type":"boolean","description":"Default true — walk the UIA tree and return it (per `tree_format`) alongside the screenshot. Set false to SKIP the UIA walk entirely and return just the screenshot plus window metadata (window_bounds, app_name, window_title) — the capture-only path for a live window preview / picture-in-picture. Mirrors include_screenshot. Setting BOTH include_accessibility_tree:false AND include_screenshot:false is an error (nothing to return)."},
                 "include_screenshot":{"type":"boolean","description":"Default true — returns a grounding screenshot alongside the tree. Set false to skip the grab and return tree only (the cheap path for re-indexing before an element ax action)."},
                 "screenshot_out_file":{"type":"string","description":"When set, write the image to this file path instead of embedding base64 in the response. The structured output will contain `screenshot_file_path` instead."},
-                "format":{"type":"string","enum":["png","jpeg"],"description":"Screenshot encoding. Default png. `jpeg` is smaller for vision transport; geometry, capture_id, and pixel coordinates are unchanged."},
+                "format":{"type":"string","enum":["png","jpeg"],"description":"Screenshot encoding. Default png. PNG is exact and often as small or smaller for flat UI/text; jpeg is lossy but can be much smaller for continuous-tone or photographic content. Geometry, capture_id, and pixel coordinates are unchanged."},
                 "quality":{"type":"integer","minimum":1,"maximum":95,"description":"JPEG quality, default 85. Applies only with format:\"jpeg\"."},
                 "query":{"type":"string","description":"Optional case-insensitive substring; `a|b` matches either. Projects both tree_markdown and structured elements to matches plus ancestors while preserving original indices. Compare total_element_count with returned_element_count; elements_complete continues to describe the underlying unprojected walk. A query that matches nothing says `0 of N elements match`."},
                 "detail":{"type":"string","enum":["full","skeleton"],"description":"Response detail. `full` is the default. `skeleton` renders only the first skeleton_depth levels (default 3), annotating each cut container with children_count, descendant_count, and an opaque drill ref. Unlike max_depth this does not pretend the deeper tree was absent: counts make the elision explicit. Cannot be combined with query."},
@@ -1228,6 +1228,19 @@ mod display_only_tests {
         );
         assert!(tool.def().input_schema["properties"]["drill"].is_object());
         assert!(tool.def().input_schema["properties"]["skeleton_depth"].is_object());
+    }
+
+    #[test]
+    fn screenshot_format_guidance_is_content_dependent() {
+        let tool = GetWindowStateTool {
+            state: ToolState::new(None),
+        };
+        let description = tool.def().input_schema["properties"]["format"]["description"]
+            .as_str()
+            .expect("format description");
+        assert!(description.contains("flat UI/text"));
+        assert!(description.contains("continuous-tone"));
+        assert!(!description.contains("jpeg` is smaller"));
     }
 
     #[tokio::test]
