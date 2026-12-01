@@ -644,13 +644,20 @@ pub fn send_key_synthesized_after_focus(
             *turn = TypingTurn::Undrained;
         }
         if sent as usize != events.len() {
+            // A partial ordered insertion may have left the primary key or a
+            // modifier down. Release exactly the keys still held by that
+            // inserted prefix before surfacing the delivery failure.
+            let (cleanup_sent, cleanup_total) =
+                cleanup_partial_key_input(&events[..sent as usize]);
             bail!(
                 "SendInput inserted only {sent} of {} events. Windows blocked the \
                  rest: the target runs at a higher integrity level than the \
                  Driver (UIPI), or the input desktop is locked or showing a \
-                 secure prompt. To drive an elevated app, run the Driver \
+                 secure prompt. Best-effort cleanup inserted {cleanup_sent} of {} \
+                 key-up events. To drive an elevated app, run the Driver \
                  elevated (the default autostart daemon is).",
-                events.len()
+                events.len(),
+                cleanup_total
             );
         }
         Ok(())
@@ -746,15 +753,20 @@ pub fn send_text_synthesized_paced_after_focus(
                 let last = range.end;
                 match read {
                     UnitRead::Read => {}
-                    UnitRead::Short(sent) => bail!(
-                        "SendInput inserted only {sent} of {total} key events for text units \
-                         {first}..{last} of {n} ({k} earlier units were read). Windows blocked \
-                         the rest: the target runs at a higher integrity level than the Driver \
-                         (UIPI), or the input desktop is locked or showing a secure prompt. To \
-                         drive an elevated app, run the Driver elevated (the default autostart \
-                         daemon is).",
-                        total = events.len()
-                    ),
+                    UnitRead::Short(sent) => {
+                        let (cleanup_sent, cleanup_total) =
+                            cleanup_partial_key_input(&events[..sent as usize]);
+                        bail!(
+                            "SendInput inserted only {sent} of {total} key events for text units \
+                             {first}..{last} of {n} ({k} earlier units were read). Windows blocked \
+                             the rest: the target runs at a higher integrity level than the Driver \
+                             (UIPI), or the input desktop is locked or showing a secure prompt. \
+                             Best-effort cleanup inserted {cleanup_sent} of {cleanup_total} key-up \
+                             events. To drive an elevated app, run the Driver elevated (the default \
+                             autostart daemon is).",
+                            total = events.len(),
+                        )
+                    }
                     UnitRead::Stalled => {
                         // A stall with a foreign window in front is that window
                         // swallowing the input, not a slow target: name it.
@@ -796,13 +808,17 @@ pub fn send_text_synthesized_paced_after_focus(
             *turn = TypingTurn::Undrained;
         }
         if sent as usize != events.len() {
+            let (cleanup_sent, cleanup_total) =
+                cleanup_partial_key_input(&events[..sent as usize]);
             bail!(
                 "SendInput inserted only {sent} of {} key events. Windows blocked \
                  the rest: the target runs at a higher integrity level than the \
                  Driver (UIPI), or the input desktop is locked or showing a \
-                 secure prompt. To drive an elevated app, run the Driver \
+                 secure prompt. Best-effort cleanup inserted {cleanup_sent} of {} \
+                 key-up events. To drive an elevated app, run the Driver \
                  elevated (the default autostart daemon is).",
-                events.len()
+                events.len(),
+                cleanup_total
             );
         }
         Ok(())
@@ -1550,6 +1566,62 @@ fn scanned_key_input(vk: VIRTUAL_KEY, scan: u32, up: bool) -> INPUT {
     }
 }
 
+/// Reconstruct the key-up events needed after a partially inserted ordered
+/// SendInput batch. Events already released inside the inserted prefix are not
+/// released again; remaining held keys are released in reverse press order.
+fn keyup_cleanup_inputs(inserted: &[INPUT]) -> Vec<INPUT> {
+    fn identity(ki: &KEYBDINPUT) -> (u16, u16, u32) {
+        (
+            ki.wVk.0,
+            ki.wScan,
+            ki.dwFlags.0 & (KEYEVENTF_EXTENDEDKEY | KEYEVENTF_UNICODE).0,
+        )
+    }
+
+    let mut held: Vec<INPUT> = Vec::new();
+    for input in inserted {
+        if input.r#type != INPUT_KEYBOARD {
+            continue;
+        }
+        let ki = unsafe { input.Anonymous.ki };
+        let id = identity(&ki);
+        if ki.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0 {
+            if let Some(pos) = held
+                .iter()
+                .rposition(|down| identity(unsafe { &down.Anonymous.ki }) == id)
+            {
+                held.remove(pos);
+            }
+        } else {
+            held.push(*input);
+        }
+    }
+    held.iter()
+        .rev()
+        .map(|input| {
+            let mut up = *input;
+            unsafe {
+                up.Anonymous.ki.dwFlags |= KEYEVENTF_KEYUP;
+            }
+            up
+        })
+        .collect()
+}
+
+/// Best-effort release for the still-held keys in a partially inserted batch.
+/// Returns `(inserted_keyups, required_keyups)`. This deliberately does not
+/// retry the payload itself; it only tries to avoid leaving keys physically
+/// or logically held after an already-failed input transaction.
+fn cleanup_partial_key_input(inserted: &[INPUT]) -> (u32, usize) {
+    let release_events = keyup_cleanup_inputs(inserted);
+    if release_events.is_empty() {
+        return (0, 0);
+    }
+    let required = release_events.len();
+    let sent = unsafe { SendInput(&release_events, std::mem::size_of::<INPUT>() as i32) };
+    (sent, required)
+}
+
 fn modifier_vk(name: &str) -> Option<VIRTUAL_KEY> {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     match name.to_lowercase().as_str() {
@@ -1844,6 +1916,45 @@ mod text_unit_tests {
             let flags = unsafe { input.Anonymous.ki.dwFlags };
             assert_eq!(flags.0 & KEYEVENTF_UNICODE.0, 0);
         }
+    }
+
+    #[test]
+    fn partial_key_cleanup_releases_only_held_keys_in_reverse_order() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_SHIFT};
+        let ctrl_down = key_input(VK_CONTROL, false);
+        let shift_down = key_input(VK_SHIFT, false);
+        let cleanup = keyup_cleanup_inputs(&[ctrl_down, shift_down]);
+        let keys: Vec<_> = cleanup
+            .iter()
+            .map(|input| unsafe { input.Anonymous.ki })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].wScan, 0x2A);
+        assert_eq!(keys[1].wScan, 0x1D);
+        for key in keys {
+            assert_ne!(key.dwFlags.0 & KEYEVENTF_KEYUP.0, 0);
+        }
+
+        let ctrl_up = key_input(VK_CONTROL, true);
+        let cleanup = keyup_cleanup_inputs(&[ctrl_down, ctrl_up, shift_down]);
+        assert_eq!(cleanup.len(), 1);
+        let key = unsafe { cleanup[0].Anonymous.ki };
+        assert_eq!(key.wScan, 0x2A);
+        assert_ne!(key.dwFlags.0 & KEYEVENTF_KEYUP.0, 0);
+    }
+
+    #[test]
+    fn partial_key_cleanup_matches_unicode_pairs_without_releasing_them_again() {
+        let a_down = unicode_key_input(0x61, false);
+        let a_up = unicode_key_input(0x61, true);
+        let b_down = unicode_key_input(0x62, false);
+        let cleanup = keyup_cleanup_inputs(&[a_down, a_up, b_down]);
+        assert_eq!(cleanup.len(), 1);
+        let key = unsafe { cleanup[0].Anonymous.ki };
+        assert_eq!(key.wScan, 0x62);
+        assert_ne!(key.dwFlags.0 & KEYEVENTF_UNICODE.0, 0);
+        assert_ne!(key.dwFlags.0 & KEYEVENTF_KEYUP.0, 0);
+        assert!(keyup_cleanup_inputs(&[a_down, a_up]).is_empty());
     }
 }
 
