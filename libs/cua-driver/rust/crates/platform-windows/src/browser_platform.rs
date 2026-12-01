@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -31,7 +30,7 @@ use cua_driver_core::browser::{
 };
 
 use crate::browser_installation_path::{
-    plain_windows_path, resolve_installation, InstallationEntry, InstallationFs,
+    resolve_installation, InstallationEntry, InstallationFs,
     InstallationResolution,
 };
 use crate::browser_isolated_selection::{
@@ -359,51 +358,14 @@ fn has_trusted_authenticode_identity(
     expected_cn: &str,
     expected_org: &str,
 ) -> bool {
-    let Ok(output) = authenticode_output(executable) else {
+    let Ok(subject) = crate::browser_authenticode::authenticode_subject(executable) else {
         return false;
     };
-    output.status.success()
-        && authenticode_identity_matches(
-            &String::from_utf8_lossy(&output.stdout),
-            expected_cn,
-            expected_org,
-        )
-}
-
-fn authenticode_output(executable: &std::path::Path) -> std::io::Result<std::process::Output> {
-    // Some Windows PowerShell 5.1 builds cannot resolve a `\\?\` verbatim
-    // path through `-LiteralPath` ("A drive named '\?\C' does not exist"),
-    // which would make every candidate look unsigned. Pass the plain path.
-    let executable = executable
-        .to_str()
-        .and_then(plain_windows_path)
-        .ok_or_else(|| {
-            std::io::Error::other(format!(
-                "browser executable {} has no plain Win32 path",
-                executable.display()
-            ))
-        })?;
-    let Ok(system32) = system_directory_path() else {
-        return Err(std::io::Error::other(
-            "could not resolve the Windows system directory",
-        ));
-    };
-    let powershell = system32.join(r"WindowsPowerShell\v1.0\powershell.exe");
-    std::process::Command::new(powershell)
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            r#"$ErrorActionPreference = 'Stop'; $utf8 = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $utf8; $module = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'; Import-Module -Name $module -Force -ErrorAction Stop; $path = [Environment]::GetEnvironmentVariable('CUA_BROWSER_ATTEST_PATH'); $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $path; Write-Output $signature.Status; Write-Output $signature.SignerCertificate.Subject"#,
-        ])
-        // The static command imports Security beside the trusted System32
-        // PowerShell, ignoring an incompatible inherited PSModulePath. Pass the
-        // browser path as data so PowerShell never parses it as command text.
-        .env("CUA_BROWSER_ATTEST_PATH", &executable)
-        .stdin(Stdio::null())
-        .output()
+    authenticode_identity_matches(
+        &format!("Valid\n{subject}"),
+        expected_cn,
+        expected_org,
+    )
 }
 
 /// Result of probing one path for write-class rights held by the calling
@@ -3144,15 +3106,9 @@ mod tests {
                     if !candidate.is_file() {
                         return format!("{name}: missing");
                     }
-                    match authenticode_output(candidate) {
-                        Ok(output) => format!(
-                            "{name}: exit={:?}, stdout_utf8={:?}, stdout_bytes={:?}, stderr_utf8={:?}",
-                            output.status.code(),
-                            String::from_utf8_lossy(&output.stdout),
-                            output.stdout,
-                            String::from_utf8_lossy(&output.stderr),
-                        ),
-                        Err(error) => format!("{name}: invocation_error={error}"),
+                    match crate::browser_authenticode::authenticode_subject(candidate) {
+                        Ok(subject) => format!("{name}: native_subject={subject:?}"),
+                        Err(error) => format!("{name}: native_error={error}"),
                     }
                 })
                 .collect::<Vec<_>>();

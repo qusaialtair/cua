@@ -90,6 +90,9 @@ pub mod history;
 #[cfg(target_os = "windows")]
 pub mod browser_platform;
 
+#[cfg(target_os = "windows")]
+mod browser_authenticode;
+
 // Pure isolated-browser selection decision; cfg-independent so its unit
 // tests run on any host.
 #[cfg(any(target_os = "windows", test))]

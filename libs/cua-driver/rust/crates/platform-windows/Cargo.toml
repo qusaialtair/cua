@@ -54,6 +54,9 @@ windows = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_Graphics_OpenGL",
     "Win32_Security",
+    # Native Authenticode validation for isolated browser executables.
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
     # SaferCreateLevel / SaferComputeTokenFromLevel: derive the standard-user
     # token an elevated Driver uses to run isolated browsers.
     "Win32_Security_AppLocker",
