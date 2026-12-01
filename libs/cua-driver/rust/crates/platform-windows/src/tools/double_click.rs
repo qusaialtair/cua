@@ -56,6 +56,7 @@ impl Tool for DoubleClickTool {
                 "modifier": cua_driver_core::tool_schema::modifier_schema(),
                 "from_zoom":{"type":"boolean","description":"After a zoom call, pass true to translate zoom-image coords back to window space."},
                 "observe": super::observe::schema(),
+                "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to compare raw full-window pixel captures before and after the click and attach exact pixel-diff evidence as `visual_verification`. Evidence is not semantic confirmation."},
                 "delivery_mode": crate::input::delivery::delivery_mode_schema()
             },"additionalProperties":false}),
             read_only: false, destructive: true, idempotent: false, open_world: true,
@@ -386,5 +387,21 @@ impl Tool for DoubleClickTool {
             // Unreachable — guarded by the earlier validation block.
             unreachable!()
         }
+    }
+}
+
+
+#[cfg(test)]
+mod visual_verify_schema_tests {
+    use cua_driver_core::tool::Tool;
+
+    #[test]
+    fn visual_verify_schema_is_advertised() {
+        let tool = super::DoubleClickTool {
+            state: super::ToolState::new(None),
+        };
+        let schema = &tool.def().input_schema;
+        assert_eq!(schema["properties"]["visual_verify"]["type"], "boolean");
+        assert_eq!(schema["properties"]["visual_verify"]["default"], false);
     }
 }

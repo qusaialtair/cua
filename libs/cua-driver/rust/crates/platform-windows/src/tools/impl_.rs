@@ -1383,21 +1383,21 @@ pub fn build_registry_with_provider(
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        ObservedActionTool::new(
+        VisualObservedClickTool::new(ObservedActionTool::new(
             DoubleClickTool {
                 state: state.clone(),
             },
             state.clone(),
-        ),
+        )),
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        ObservedActionTool::new(
+        VisualObservedClickTool::new(ObservedActionTool::new(
             RightClickTool {
                 state: state.clone(),
             },
             state.clone(),
-        ),
+        )),
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
