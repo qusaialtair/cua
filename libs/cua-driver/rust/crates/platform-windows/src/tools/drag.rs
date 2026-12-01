@@ -1238,11 +1238,19 @@ fn visual_shape_complete(visual: &Value) -> bool {
         })
 }
 
+const VISUAL_SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+const VISUAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
 async fn capture_visual_image(
     hwnd: u64,
+    reuse_after_caller_freshness_window: bool,
 ) -> Result<cua_driver_core::image_utils::CapturedImage, String> {
     match tokio::task::spawn_blocking(move || {
-        crate::capture::screenshot_window_captured_image(hwnd)
+        if reuse_after_caller_freshness_window {
+            crate::capture::screenshot_window_captured_image_without_late_frame_wait(hwnd)
+        } else {
+            crate::capture::screenshot_window_captured_image(hwnd)
+        }
     })
     .await
     {
@@ -1284,23 +1292,32 @@ async fn wait_for_visual_target_input_idle(pid: u32, timeout_ms: u32) {
 /// blink, focus animation, and antialiasing can keep changing inconsequential
 /// pixels after the action's evidence is already visible. Unchanged evidence
 /// never exits early: a slow target may not have processed the input yet, so
-/// no-op evidence keeps the full bound.
+/// no-op evidence keeps the full bound. The poll interval also serves as the
+/// compositor freshness window for later captures, so those captures drain
+/// queued WGC frames without paying the backend's duplicate late-frame wait.
 async fn adaptive_visual_verification(
     hwnd: u64,
     before: &cua_driver_core::image_utils::CapturedImage,
     region: Option<[i32; 4]>,
     geometry: Option<&VisualDiffGeometry>,
 ) -> Value {
-    const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
-    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-
     let started = tokio::time::Instant::now();
     let mut last_visual: Option<Value> = None;
     let mut previous_positive = false;
     let mut last_capture_error: Option<String> = None;
+    let mut last_capture_finished_at: Option<tokio::time::Instant> = None;
 
     loop {
-        match capture_visual_image(hwnd).await {
+        // The first post-action capture keeps WGC's own late-frame wait because
+        // no outer interval has elapsed yet. A later capture may skip that
+        // duplicate wait only after the time since the previous capture already
+        // covers the backend compositor-race window. Measure that invariant
+        // rather than assuming the final budget-clipped poll was long enough.
+        let caller_freshness_window_elapsed = last_capture_finished_at
+            .is_some_and(|finished| finished.elapsed() >= crate::wgc::WGC_LATE_FRAME_WAIT);
+        let capture = capture_visual_image(hwnd, caller_freshness_window_elapsed).await;
+        last_capture_finished_at = Some(tokio::time::Instant::now());
+        match capture {
             Ok(after) => {
                 let visual = evaluate_visual_capture(before, &after, region, geometry);
                 if visual_shape_complete(&visual)
@@ -1317,10 +1334,13 @@ async fn adaptive_visual_verification(
             }
         }
 
-        if started.elapsed() >= SETTLE_BUDGET {
+        if started.elapsed() >= VISUAL_SETTLE_BUDGET {
             break;
         }
-        tokio::time::sleep(POLL_INTERVAL.min(SETTLE_BUDGET - started.elapsed())).await;
+        tokio::time::sleep(
+            VISUAL_POLL_INTERVAL.min(VISUAL_SETTLE_BUDGET - started.elapsed()),
+        )
+        .await;
     }
 
     if let Some(visual) = last_visual {
@@ -1490,9 +1510,18 @@ mod drag_modifier_tests {
     use super::{
         allocate_stroke_budget, attach_visual, normalize_drag_args, visual_coordinate_points,
         visual_persistent_positive, visual_positive_changed, visual_shape_complete, DragTool,
+        VISUAL_POLL_INTERVAL,
     };
     use cua_driver_core::tool::Tool;
     use serde_json::json;
+
+    #[test]
+    fn visual_poll_interval_covers_the_wgc_compositor_race_window() {
+        assert!(
+            VISUAL_POLL_INTERVAL >= crate::wgc::WGC_LATE_FRAME_WAIT,
+            "later adaptive captures may skip WGC's duplicate late-frame wait only while this invariant holds"
+        );
+    }
 
     #[test]
     fn adaptive_visual_completion_requires_a_perfect_shape_match() {

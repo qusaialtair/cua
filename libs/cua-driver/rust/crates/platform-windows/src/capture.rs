@@ -274,17 +274,21 @@ fn normalize_wgc_frame(
     Ok((cropped, frame.width as u32, frame.height as u32, frame))
 }
 
-fn screenshot_window_via_wgc_checked(hwnd: u64) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
+fn screenshot_window_via_wgc_checked_with_wait(
+    hwnd: u64,
+    warm_wait: crate::wgc::WgcWarmFrameWait,
+) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
     let validate = |frame: (Vec<u8>, u32, u32)| {
         let (geometry, dwm) = unsafe { window_geometry(HWND(hwnd as *mut _)) }?;
         normalize_wgc_frame(frame.0, frame.1, frame.2, geometry, dwm)
     };
-    let hardware = crate::wgc::screenshot_window_via_wgc(hwnd).and_then(validate);
+    let hardware =
+        crate::wgc::screenshot_window_via_wgc_with_wait(hwnd, warm_wait).and_then(validate);
     match hardware {
         Ok(frame) => Ok(frame),
         Err(error) => {
             tracing::warn!(target: "cua-driver", "screenshot: hardware WGC unusable for hwnd 0x{hwnd:x}: {error}; retrying with software WARP.");
-            crate::wgc::screenshot_window_via_wgc_software(hwnd)
+            crate::wgc::screenshot_window_via_wgc_software_with_wait(hwnd, warm_wait)
                 .and_then(validate)
                 .map_err(|software| {
                     anyhow::anyhow!("hardware WGC failed: {error}; software WGC failed: {software}")
@@ -549,7 +553,26 @@ pub fn screenshot_window_bytes_with_occlusion(hwnd: u64) -> Result<(Vec<u8>, boo
 /// resize/format encode. Falls back through the same mapped capture ladder
 /// as the PNG compatibility wrappers.
 pub fn screenshot_window_captured_image(hwnd: u64) -> Result<CapturedImage> {
-    let (image, occluded, _) = screenshot_window_mapped(hwnd)?;
+    screenshot_window_captured_image_with_wait(hwnd, crate::wgc::WgcWarmFrameWait::LateFrame)
+}
+
+/// Capture using already queued/retained warm WGC evidence without paying the
+/// backend's own late-frame wait again. Callers may use this only when their
+/// own timing has already covered the compositor-race window.
+pub(crate) fn screenshot_window_captured_image_without_late_frame_wait(
+    hwnd: u64,
+) -> Result<CapturedImage> {
+    screenshot_window_captured_image_with_wait(
+        hwnd,
+        crate::wgc::WgcWarmFrameWait::UseQueuedOrRetained,
+    )
+}
+
+fn screenshot_window_captured_image_with_wait(
+    hwnd: u64,
+    warm_wait: crate::wgc::WgcWarmFrameWait,
+) -> Result<CapturedImage> {
+    let (image, occluded, _) = screenshot_window_mapped_with_wait(hwnd, warm_wait)?;
     if occluded {
         bail!(
             "cannot capture occluded window 0x{hwnd:x}: screen-region fallback                contains covering-window pixels. Call bring_to_front with this                window_id and take a fresh snapshot, or use get_desktop_state."
@@ -575,7 +598,14 @@ pub(crate) fn screenshot_window_click_target(
 }
 
 fn screenshot_window_mapped(hwnd: u64) -> Result<(CapturedImage, bool, Option<FrameGeometry>)> {
-    match unsafe { screenshot_window_bytes_with_occlusion_unsafe(hwnd) } {
+    screenshot_window_mapped_with_wait(hwnd, crate::wgc::WgcWarmFrameWait::LateFrame)
+}
+
+fn screenshot_window_mapped_with_wait(
+    hwnd: u64,
+    warm_wait: crate::wgc::WgcWarmFrameWait,
+) -> Result<(CapturedImage, bool, Option<FrameGeometry>)> {
+    match unsafe { screenshot_window_bytes_with_occlusion_unsafe(hwnd, warm_wait) } {
         Ok(capture) => Ok(capture),
         Err(primary_error) => {
             if primary_error.to_string().contains("minimized window") {
@@ -585,7 +615,7 @@ fn screenshot_window_mapped(hwnd: u64) -> Result<(CapturedImage, bool, Option<Fr
             // no usable GDI surface even though DWM is already rendering it.
             // WGC reads the compositor-owned frame and is therefore the right
             // first fallback for this class of capture failure.
-            match screenshot_window_via_wgc_checked(hwnd) {
+            match screenshot_window_via_wgc_checked_with_wait(hwnd, warm_wait) {
                 Ok((pixels, width, height, geometry)) => Ok((
                     bgra_capture(pixels, width, height),
                     false,
@@ -631,6 +661,7 @@ pub fn screenshot_window(hwnd: u64) -> Result<(String, u32, u32)> {
 
 unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     hwnd: u64,
+    warm_wait: crate::wgc::WgcWarmFrameWait,
 ) -> Result<(CapturedImage, bool, Option<FrameGeometry>)> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
@@ -672,7 +703,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     // windows WGC may fail; fall back to the screen-region BitBlt
     // path, then to PrintWindow as a last resort.
     if crate::input::is_xaml_host_hwnd(hwnd_raw) {
-        match screenshot_window_via_wgc_checked(hwnd_raw) {
+        match screenshot_window_via_wgc_checked_with_wait(hwnd_raw, warm_wait) {
             Ok((pixels, w, h, geometry)) => {
                 return Ok((
                     bgra_capture(pixels, w, h),
@@ -847,7 +878,7 @@ unsafe fn screenshot_window_bytes_with_occlusion_unsafe(
     // screen-region path mishandles (returns covering window's pixels).
     let mostly_black = is_mostly_black_bgra(&pixels);
     if mostly_black {
-        match screenshot_window_via_wgc_checked(hwnd_raw) {
+        match screenshot_window_via_wgc_checked_with_wait(hwnd_raw, warm_wait) {
             Ok((alt_pixels, w, h, geometry)) => {
                 return Ok((
                     bgra_capture(alt_pixels, w, h),

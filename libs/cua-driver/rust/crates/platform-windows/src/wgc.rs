@@ -161,7 +161,7 @@ const WGC_SESSION_IDLE_EVICT: Duration = Duration::from_secs(120);
 const WGC_SESSION_MAX: usize = 8;
 /// How long a warm session waits for a late frame before reusing the
 /// retained copy (covers the compositor-latency race; ~3 cycles at 60fps).
-const WGC_LATE_FRAME_WAIT: Duration = Duration::from_millis(48);
+pub(crate) const WGC_LATE_FRAME_WAIT: Duration = Duration::from_millis(48);
 const WGC_LATE_FRAME_POLL: Duration = Duration::from_millis(4);
 /// First-frame deadline for a freshly created session (unchanged semantics).
 const WGC_FIRST_FRAME_DEADLINE: Duration = Duration::from_millis(1500);
@@ -187,6 +187,27 @@ fn evict_wgc_sessions(map: &mut std::collections::HashMap<WgcSessionKey, WgcSess
         } else {
             break;
         }
+    }
+}
+
+/// How much compositor freshness work a warm-session capture performs itself.
+/// Normal reads keep the conservative late-frame wait. Adaptive visual
+/// verification uses `UseQueuedOrRetained` only after the time since its previous
+/// capture has already covered that same compositor-race window; skipping the
+/// duplicate wait there does not change which pixels are authoritative.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WgcWarmFrameWait {
+    LateFrame,
+    UseQueuedOrRetained,
+}
+
+fn warm_frame_wait_budget(has_retained_frame: bool, wait: WgcWarmFrameWait) -> Duration {
+    if !has_retained_frame {
+        return WGC_FIRST_FRAME_DEADLINE;
+    }
+    match wait {
+        WgcWarmFrameWait::LateFrame => WGC_LATE_FRAME_WAIT,
+        WgcWarmFrameWait::UseQueuedOrRetained => Duration::ZERO,
     }
 }
 
@@ -466,7 +487,11 @@ unsafe fn create_wgc_session(
 /// the newest queued frame (zero wait in the common changed-content case)
 /// or the retained copy when nothing was recomposed (after covering the
 /// compositor-latency race window).
-unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>, u32, u32)> {
+unsafe fn wgc_capture_cached(
+    hwnd: HWND,
+    kind: WgcDriverKind,
+    warm_wait: WgcWarmFrameWait,
+) -> Result<(Vec<u8>, u32, u32)> {
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
     let hwnd_raw = hwnd.0 as u64;
@@ -518,11 +543,7 @@ unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>
         // deadline (initial frame always arrives for a rendered window);
         // warm sessions wait only the compositor-race window before the
         // retained copy is known-current.
-        let wait_budget = if session.last_bgra.is_some() {
-            WGC_LATE_FRAME_WAIT
-        } else {
-            WGC_FIRST_FRAME_DEADLINE
-        };
+        let wait_budget = warm_frame_wait_budget(session.last_bgra.is_some(), warm_wait);
         poll_newest_capture_frame(&session.pool, wait_budget)
     };
     let newest = match newest_result {
@@ -579,16 +600,34 @@ unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>
 /// Caller is responsible for encoding to PNG (or whatever format) via
 /// `cua_driver_core::image_utils::encode_bgra_to_png`.
 pub fn screenshot_window_via_wgc(hwnd: u64) -> Result<(Vec<u8>, u32, u32)> {
-    unsafe { wgc_capture_impl(HWND(hwnd as *mut _), WgcDriverKind::Hardware) }
+    screenshot_window_via_wgc_with_wait(hwnd, WgcWarmFrameWait::LateFrame)
+}
+
+pub(crate) fn screenshot_window_via_wgc_with_wait(
+    hwnd: u64,
+    warm_wait: WgcWarmFrameWait,
+) -> Result<(Vec<u8>, u32, u32)> {
+    unsafe { wgc_capture_impl(HWND(hwnd as *mut _), WgcDriverKind::Hardware, warm_wait) }
 }
 
 /// WARP isolates capture/readback from a broken virtual or hardware D3D driver.
 /// It still captures the target's own DWM surface, including covered windows.
 pub fn screenshot_window_via_wgc_software(hwnd: u64) -> Result<(Vec<u8>, u32, u32)> {
-    unsafe { wgc_capture_impl(HWND(hwnd as *mut _), WgcDriverKind::Warp) }
+    screenshot_window_via_wgc_software_with_wait(hwnd, WgcWarmFrameWait::LateFrame)
 }
 
-unsafe fn wgc_capture_impl(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>, u32, u32)> {
+pub(crate) fn screenshot_window_via_wgc_software_with_wait(
+    hwnd: u64,
+    warm_wait: WgcWarmFrameWait,
+) -> Result<(Vec<u8>, u32, u32)> {
+    unsafe { wgc_capture_impl(HWND(hwnd as *mut _), WgcDriverKind::Warp, warm_wait) }
+}
+
+unsafe fn wgc_capture_impl(
+    hwnd: HWND,
+    kind: WgcDriverKind,
+    warm_wait: WgcWarmFrameWait,
+) -> Result<(Vec<u8>, u32, u32)> {
     if IsIconic(hwnd).as_bool() {
         bail!(
             "WGC cannot capture a minimized window (no rendered content). \
@@ -599,14 +638,31 @@ unsafe fn wgc_capture_impl(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>, 
         );
     }
 
-    wgc_capture_cached(hwnd, kind)
+    wgc_capture_cached(hwnd, kind, warm_wait)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::frame_pool_error_is_empty;
+    use super::{frame_pool_error_is_empty, warm_frame_wait_budget, WgcWarmFrameWait};
+    use std::time::Duration;
     use windows::core::{Error, HRESULT};
     use windows::Win32::Foundation::{E_FAIL, E_POINTER};
+
+    #[test]
+    fn warm_frame_wait_can_be_supplied_by_the_caller() {
+        assert_eq!(
+            warm_frame_wait_budget(false, WgcWarmFrameWait::UseQueuedOrRetained),
+            super::WGC_FIRST_FRAME_DEADLINE
+        );
+        assert_eq!(
+            warm_frame_wait_budget(true, WgcWarmFrameWait::LateFrame),
+            super::WGC_LATE_FRAME_WAIT
+        );
+        assert_eq!(
+            warm_frame_wait_budget(true, WgcWarmFrameWait::UseQueuedOrRetained),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn empty_wgc_frame_queue_is_distinguished_from_pool_failure() {
