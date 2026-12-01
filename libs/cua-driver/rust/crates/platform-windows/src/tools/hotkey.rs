@@ -68,6 +68,18 @@ fn xaml_foreground_after_completed_scan(
     }
 }
 
+/// A legacy non-XAML hotkey may borrow foreground only when the caller used
+/// preferred background and explicitly opted into that escalation. Strict
+/// background is rejected before this predicate, but keeping the mode check
+/// here makes the routing rule total rather than relying on parser ordering.
+fn legacy_foreground_fallback(
+    delivery: crate::input::delivery::DeliveryMode,
+    combo_unavailable: bool,
+    allow_fallback: bool,
+) -> bool {
+    delivery.allows_escalation() && combo_unavailable && allow_fallback
+}
+
 pub struct HotkeyTool {
     pub(crate) state: Arc<ToolState>,
 }
@@ -94,7 +106,7 @@ impl Tool for HotkeyTool {
                 borrows focus. Foreground delivery restores the prior foreground window and \
                 reports `focus_borrowed_ms`.\n\n\
                 - **Legacy Win32 targets with modifiers** (Ctrl+S, Alt+Tab, etc.) use PostMessage \
-                in background when the target accepts it. `delivery_mode:\"foreground\"` routes \
+                in background when the target accepts it. `delivery_mode:\"foreground\"` or per-call `allow_foreground_fallback:true` routes \
                 through `SendInput` against the system input queue, with a brief \
                 `SetForegroundWindow` swap so the events land on the target. This path is \
                 necessary because PostMessage(WM_KEYDOWN, VK_CONTROL) does NOT update the \
@@ -275,42 +287,70 @@ impl Tool for HotkeyTool {
         let key_display = full_keys.join("+");
 
         // px form: pixel-click to focus, then the combo acts on the focused field
-        // (e.g. Ctrl+V into a Chromium input). A background pixel focus does not
-        // make Chromium's modifier PostMessage path reliable, so it still goes
-        // through the capability guard below; foreground remains explicit.
-        let px_focus = {
+        // (e.g. Ctrl+V into a Chromium input). Classify whether the key combo can
+        // be delivered in the requested background mode BEFORE that focus click:
+        // a strict-background refusal must not leak the click half of an action
+        // whose hotkey half is impossible. This preflight also decides whether a
+        // per-call foreground fallback is needed below.
+        let px_point = {
             let px = args.get("x").and_then(|v| v.as_f64());
             let py = args.get("y").and_then(|v| v.as_f64());
-            if let (Some(cx), Some(cy)) = (px, py) {
-                if elem_idx.is_some() {
-                    return ToolResult::error(
-                        "Pass either element_index/element_token (ax) or x,y (px) to hotkey, not both.",
-                    );
+            match (px, py) {
+                (Some(cx), Some(cy)) => {
+                    if elem_idx.is_some() {
+                        return ToolResult::error(
+                            "Pass either element_index/element_token (ax) or x,y (px) to hotkey, not both.",
+                        );
+                    }
+                    Some((cx, cy))
                 }
-                let from_zoom = args
-                    .get("from_zoom")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if let Err(e) = focus_by_pixel(
-                    &self.state,
-                    pid,
-                    hwnd_opt,
-                    cx,
-                    cy,
-                    delivery.is_foreground(),
-                    args.opt_str("session"),
-                    args.opt_str("_session_id"),
-                    from_zoom,
-                    false,
-                )
-                .await
-                {
-                    return e;
-                }
-                true
-            } else {
-                false
+                _ => None,
             }
+        };
+        let has_modifiers = !mods.is_empty();
+        let event_kind = if has_modifiers {
+            EventKind::KeyCombo
+        } else {
+            EventKind::Keystroke
+        };
+        let background_combo_unavailable = delivery.is_background()
+            && (px_point.is_some()
+                || crate::input::delivery::would_be_silently_dropped(hwnd, event_kind));
+        if background_combo_unavailable && !allow_foreground_fallback {
+            // macOS-aligned: a `background` hotkey never fronts. This combo would
+            // be silently dropped (VCL/classic-Win32 TranslateAccelerator, or
+            // Chromium key-combos) and only a foreground/focus grab lands it —
+            // which background must not do. Surface background_unavailable before
+            // any focus click; the agent escalates explicitly or opts in per call.
+            return crate::input::delivery::background_unavailable_error(hwnd, event_kind);
+        }
+        let foreground_fallback =
+            legacy_foreground_fallback(delivery, background_combo_unavailable, allow_foreground_fallback);
+
+        let px_focus = if let Some((cx, cy)) = px_point {
+            let from_zoom = args
+                .get("from_zoom")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if let Err(e) = focus_by_pixel(
+                &self.state,
+                pid,
+                hwnd_opt,
+                cx,
+                cy,
+                delivery.is_foreground(),
+                args.opt_str("session"),
+                args.opt_str("_session_id"),
+                from_zoom,
+                false,
+            )
+            .await
+            {
+                return e;
+            }
+            true
+        } else {
+            false
         };
 
         // The px form's focus click already moved the cursor. Otherwise place
@@ -586,64 +626,29 @@ impl Tool for HotkeyTool {
             };
         }
 
-        // Non-XAML target. Three routing decisions:
-        //   1. PostMessage WM_KEYDOWN/UP — no foreground swap, no focus
-        //      theft. Modifier state is encoded in the LPARAM bits, not
-        //      in GetKeyState, so apps that read modifier state directly
-        //      from the message (Chromium's `Browser::HandleKeyboardEvent`,
-        //      Chromium renderer's input handler, every web app) see
-        //      Ctrl+X correctly. Apps that consult `GetKeyState` via
-        //      `TranslateAccelerator` (LibreOffice, FAR, classic Notepad)
-        //      DON'T fire the accelerator — the modifier looks unset to
-        //      them.
-        //   2. SendInput synthesized hotkey — pushes events onto the
-        //      *system input queue*. Updates GetKeyState system-wide, so
-        //      TranslateAccelerator-based apps see Ctrl+S as a real
-        //      accelerator. Trade-off: brief foreground swap so SendInput
-        //      lands on the right HWND. **This is the only path that
-        //      violates the no-foreground contract** — we minimise its
-        //      use to apps that genuinely require it.
+        // Non-XAML target. Two delivery routes remain:
+        //   1. PostMessage WM_KEYDOWN/UP — no foreground swap. Plain keys are
+        //      safe this way, but many accelerator consumers cannot observe a
+        //      posted modifier chord as a real system chord.
+        //   2. SendInput synthesized hotkey — pushes events onto the system
+        //      input queue. This is required for Chromium modifier chords and
+        //      TranslateAccelerator-style Win32 apps, but it may need a brief
+        //      foreground swap. It is used only for explicit foreground delivery
+        //      or a preferred-background call that opted into the fallback.
         //
-        // Routing:
-        //   - No modifiers → PostMessage (no accelerator concern).
-        //   - Modifiers + Chromium-family target → PostMessage. Chromium
-        //     processes accelerators in `Browser::HandleKeyboardEvent`,
-        //     which reads modifier state from the WM_KEYDOWN LPARAM
-        //     directly (not via GetKeyState). Every Chromium browser
-        //     (Chrome/Edge/Brave/Arc/Vivaldi) AND every Electron app
-        //     (Slack/VS Code/Discord/Teams/Notion) detects as Chromium
-        //     via `is_chromium_target_window` and gets the no-foreground
-        //     path.
-        //   - Modifiers + non-Chromium Win32 → SendInput (the
-        //     TranslateAccelerator path). The foreground swap stays.
-        let has_modifiers = !mods.is_empty();
-        // delivery_mode:"background" — refuse if PostMessage of the key combo
-        // would be silently dropped on this target (Chromium with modifiers).
-        let event_kind = if has_modifiers {
-            EventKind::KeyCombo
-        } else {
-            EventKind::Keystroke
-        };
-        if delivery.is_background()
-            && (px_focus || crate::input::delivery::would_be_silently_dropped(hwnd, event_kind))
-        {
-            // macOS-aligned: a `background` hotkey never fronts. This combo would
-            // be silently dropped (VCL/classic-Win32 TranslateAccelerator, or
-            // Chromium key-combos) and only a foreground/focus grab lands it —
-            // which background must not do. Surface background_unavailable; the
-            // agent escalates to delivery_mode:"foreground".
-            return crate::input::delivery::background_unavailable_error(hwnd, event_kind);
-        }
+        // Strict background therefore refuses drop-prone modifier combos before
+        // any focus click instead of pretending PostMessage is reliable.
         // delivery_mode:"foreground" — explicit SendInput swap (the path that
         // unblocks TranslateAccelerator-style apps). A Background call that
-        // reaches here means the key combo is NOT silently dropped on this
-        // target (the drop-check above returned early otherwise), so it stays
-        // on PostMessage and the no-foreground contract holds.
+        // reaches here without the per-call fallback opt-in means the key combo
+        // is NOT silently dropped on this target, so it stays on PostMessage and
+        // the no-foreground contract holds. With allow_foreground_fallback:true,
+        // only the unavailable-combo branch escalates.
         // Foreground is an explicit request for system-queue delivery. This is
         // still required after a PX focus click: PostMessage does not update
         // global modifier state, so Chromium never observes Ctrl+Shift+H as a
         // chord even though the renderer control is focused.
-        let use_send_input = delivery == DeliveryMode::Foreground;
+        let use_send_input = delivery == DeliveryMode::Foreground || foreground_fallback;
         let focus_target = elem_idx.map(|idx| {
             let point = admitted.as_ref().map(|element| element.center);
             (idx, point)
@@ -678,6 +683,7 @@ impl Tool for HotkeyTool {
                     "path": path,
                     "keys": full_keys,
                     "effect": "unverifiable",
+                    "foreground_fallback": foreground_fallback,
                 });
                 let suffix = if let Some(report) = focus_report {
                     structured["focus"] = report.structured_fields();
@@ -686,7 +692,14 @@ impl Tool for HotkeyTool {
                     String::new()
                 };
                 ToolResult::text(format!(
-                    "✅ Pressed {key_display} on pid {raw_pid} via {path}                      (Win32 target).{suffix}"
+                    "✅ Pressed {key_display} on pid {raw_pid} via {path} ({}).{suffix}",
+                    if foreground_fallback {
+                        "allow_foreground_fallback"
+                    } else if use_send_input {
+                        "delivery_mode:foreground"
+                    } else {
+                        "Win32 target"
+                    }
                 ))
                 .with_structured(structured)
             }
@@ -698,7 +711,7 @@ impl Tool for HotkeyTool {
 
 #[cfg(test)]
 mod tests {
-    use super::{xaml_foreground_after_completed_scan, xaml_foreground_opt_in};
+    use super::{legacy_foreground_fallback, xaml_foreground_after_completed_scan, xaml_foreground_opt_in};
     use crate::input::delivery::DeliveryMode;
 
     #[test]
@@ -722,6 +735,33 @@ mod tests {
                 "{mode:?}/{allow}"
             );
         }
+    }
+
+    #[test]
+    fn legacy_fallback_requires_preferred_background_and_per_call_opt_in() {
+        for mode in [
+            DeliveryMode::Foreground,
+            DeliveryMode::BackgroundPreferred,
+            DeliveryMode::BackgroundStrict,
+        ] {
+            assert!(!legacy_foreground_fallback(mode, false, true), "{mode:?}");
+            assert!(!legacy_foreground_fallback(mode, true, false), "{mode:?}");
+        }
+        assert!(legacy_foreground_fallback(
+            DeliveryMode::BackgroundPreferred,
+            true,
+            true
+        ));
+        assert!(!legacy_foreground_fallback(
+            DeliveryMode::Foreground,
+            true,
+            true
+        ));
+        assert!(!legacy_foreground_fallback(
+            DeliveryMode::BackgroundStrict,
+            true,
+            true
+        ));
     }
 
     #[test]
