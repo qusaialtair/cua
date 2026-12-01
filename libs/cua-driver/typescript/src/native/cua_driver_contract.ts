@@ -5429,7 +5429,11 @@ export type PressKeyInput = {
      * accepts it.
      */
     session?: string,
-    modifiers?: Array<string>
+    modifiers?: Array<string>,
+    /**
+     * Opt in to before/after pixel evidence on platforms that support it.
+     */
+    visualVerify?: boolean
 }
 
 /**
@@ -5457,7 +5461,8 @@ const FfiConverterTypePressKeyInput = (() => {
                 target: FfiConverterOptionalTypeActionTarget.read(from),
                 scope: FfiConverterOptionalTypeDesktopScope.read(from),
                 session: FfiConverterOptionalString.read(from),
-                modifiers: FfiConverterOptionalSequenceString.read(from)
+                modifiers: FfiConverterOptionalSequenceString.read(from),
+                visualVerify: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -5466,13 +5471,15 @@ const FfiConverterTypePressKeyInput = (() => {
             FfiConverterOptionalTypeDesktopScope.write(value.scope, into);
             FfiConverterOptionalString.write(value.session, into);
             FfiConverterOptionalSequenceString.write(value.modifiers, into);
+            FfiConverterOptionalBoolean.write(value.visualVerify, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.key) +
              FfiConverterOptionalTypeActionTarget.allocationSize(value.target) +
              FfiConverterOptionalTypeDesktopScope.allocationSize(value.scope) +
              FfiConverterOptionalString.allocationSize(value.session) +
-             FfiConverterOptionalSequenceString.allocationSize(value.modifiers);
+             FfiConverterOptionalSequenceString.allocationSize(value.modifiers) +
+             FfiConverterOptionalBoolean.allocationSize(value.visualVerify);
 
         }
     };

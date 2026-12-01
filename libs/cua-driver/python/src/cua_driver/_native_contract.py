@@ -7254,18 +7254,19 @@ class _UniffiFfiConverterTypePredicateOutcome(_UniffiConverterRustBuffer):
 
 @dataclass
 class PressKeyInput:
-    def __init__(self, *, key:str, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], modifiers:typing.Optional[typing.List[str]]):
+    def __init__(self, *, key:str, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], modifiers:typing.Optional[typing.List[str]], visual_verify:typing.Optional[bool]):
         self.key = key
         self.target = target
         self.scope = scope
         self.session = session
         self.modifiers = modifiers
+        self.visual_verify = visual_verify
 
 
 
 
     def __str__(self):
-        return "PressKeyInput(key={}, target={}, scope={}, session={}, modifiers={})".format(self.key, self.target, self.scope, self.session, self.modifiers)
+        return "PressKeyInput(key={}, target={}, scope={}, session={}, modifiers={}, visual_verify={})".format(self.key, self.target, self.scope, self.session, self.modifiers, self.visual_verify)
     def __eq__(self, other):
         if self.key != other.key:
             return False
@@ -7276,6 +7277,8 @@ class PressKeyInput:
         if self.session != other.session:
             return False
         if self.modifiers != other.modifiers:
+            return False
+        if self.visual_verify != other.visual_verify:
             return False
         return True
 
@@ -7288,6 +7291,7 @@ class _UniffiFfiConverterTypePressKeyInput(_UniffiConverterRustBuffer):
             scope=_UniffiFfiConverterOptionalTypeDesktopScope.read(buf),
             session=_UniffiFfiConverterOptionalString.read(buf),
             modifiers=_UniffiFfiConverterOptionalSequenceString.read(buf),
+            visual_verify=_UniffiFfiConverterOptionalBoolean.read(buf),
         )
 
     @staticmethod
@@ -7297,6 +7301,7 @@ class _UniffiFfiConverterTypePressKeyInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeDesktopScope.check_lower(value.scope)
         _UniffiFfiConverterOptionalString.check_lower(value.session)
         _UniffiFfiConverterOptionalSequenceString.check_lower(value.modifiers)
+        _UniffiFfiConverterOptionalBoolean.check_lower(value.visual_verify)
 
     @staticmethod
     def write(value, buf):
@@ -7305,6 +7310,7 @@ class _UniffiFfiConverterTypePressKeyInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeDesktopScope.write(value.scope, buf)
         _UniffiFfiConverterOptionalString.write(value.session, buf)
         _UniffiFfiConverterOptionalSequenceString.write(value.modifiers, buf)
+        _UniffiFfiConverterOptionalBoolean.write(value.visual_verify, buf)
 
 
 

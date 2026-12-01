@@ -64,6 +64,7 @@ impl Tool for PressKeyTool {
                     "y":{"type":"number","description":"Window-local screenshot-pixel Y (see x)."},
                     "window_id":{"type":"integer","description":"HWND for the target window. Omit when element_token is supplied; otherwise auto-resolves the pid's first visible window."},
                     "observe": super::observe::schema(),
+                    "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to compare raw full-window pixel captures before and after the key press and attach exact pixel-diff evidence as `visual_verification`. Evidence is not semantic confirmation."},
                     "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                     "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema()
                 },"additionalProperties":false
@@ -510,4 +511,15 @@ fn try_uia_document_newline(
 
 fn normalize_newlines(value: &str) -> String {
     value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+
+#[cfg(test)]
+mod visual_verify_schema_tests {
+    use cua_driver_core::tool::Tool;
+    #[test]
+    fn press_key_visual_verify_schema_is_advertised() {
+        let tool = super::PressKeyTool { state: super::ToolState::new(None) };
+        assert_eq!(tool.def().input_schema["properties"]["visual_verify"]["type"], "boolean");
+    }
 }

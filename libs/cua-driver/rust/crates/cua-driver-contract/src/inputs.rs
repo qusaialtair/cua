@@ -1125,6 +1125,9 @@ pub struct PressKeyInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_list_schema")]
     pub modifiers: Option<Vec<String>>,
+    /// Opt in to before/after pixel evidence on platforms that support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verify: Option<bool>,
 }
 
 impl ToolInput for PressKeyInput {
@@ -1231,6 +1234,10 @@ mod tests {
         );
         assert_eq!(
             TypeTextInput::input_schema()["properties"]["visual_verify"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            PressKeyInput::input_schema()["properties"]["visual_verify"]["type"],
             "boolean"
         );
         assert_eq!(
