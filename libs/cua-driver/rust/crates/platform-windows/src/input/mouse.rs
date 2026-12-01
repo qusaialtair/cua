@@ -1411,21 +1411,49 @@ pub fn send_wheel_synthesized(sx: i32, sy: i32, ticks: i32, horizontal: bool) ->
 
     unsafe {
         let mut prev_cursor = POINT::default();
-        let _ = GetCursorPos(&mut prev_cursor);
+        let prev_cursor_valid = GetCursorPos(&mut prev_cursor).is_ok();
 
         // Wheel routes to the window under the cursor — place it on the target.
-        let _ = SetCursorPos(sx, sy);
+        // Unlike click/drag move records, the wheel INPUT carries no coordinates,
+        // so a positioning failure here would scroll whatever is under the
+        // existing cursor. Refuse before inserting the wheel event.
+        if let Err(error) = SetCursorPos(sx, sy) {
+            bail!(
+                "SetCursorPos({sx}, {sy}) failed before wheel input; no wheel input was sent: {error}"
+            );
+        }
 
         let events = [wheel_input];
         let sent = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
         if sent as usize != events.len() {
-            let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
-            bail!("SendInput inserted {sent}/{} wheel events", events.len());
+            let restored = prev_cursor_valid
+                && SetCursorPos(prev_cursor.x, prev_cursor.y).is_ok();
+            if restored {
+                bail!("SendInput inserted {sent}/{} wheel events", events.len());
+            }
+            bail!(
+                "SendInput inserted {sent}/{} wheel events; the cursor could not be restored \
+                 and may remain at screen ({sx},{sy})",
+                events.len()
+            );
         }
 
         // Brief settle, then restore the cursor.
         sleep(Duration::from_millis(20));
-        let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
+        if !prev_cursor_valid {
+            bail!(
+                "SendInput inserted the wheel event at screen ({sx},{sy}), but the original \
+                 cursor position was unavailable; the cursor remains at the wheel target."
+            );
+        }
+        if let Err(error) = SetCursorPos(prev_cursor.x, prev_cursor.y) {
+            bail!(
+                "SendInput inserted the wheel event at screen ({sx},{sy}), but cursor \
+                 restoration to ({},{}) failed: {error}; the cursor may remain at the wheel target.",
+                prev_cursor.x,
+                prev_cursor.y
+            );
+        }
     }
 
     Ok(())
