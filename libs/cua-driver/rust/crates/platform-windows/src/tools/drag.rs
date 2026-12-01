@@ -1384,6 +1384,101 @@ impl Tool for VisualObservedDragTool {
     }
 }
 
+/// Opt-in visual evidence decorator for clicks. Click effects are not reliably
+/// local to the clicked pixel (status bars, selection state, focus rectangles,
+/// dialogs and app chrome can all change), so this intentionally compares the
+/// full target window rather than a small point crop.
+pub struct VisualObservedClickTool<T> {
+    inner: T,
+}
+
+impl<T> VisualObservedClickTool<T> {
+    pub(crate) fn new(inner: T) -> Self {
+        Self { inner }
+    }
+}
+
+#[async_trait]
+impl<T: Tool> Tool for VisualObservedClickTool<T> {
+    fn def(&self) -> &ToolDef {
+        self.inner.def()
+    }
+
+    fn has_independent_input_lane(&self, args: &Value) -> bool {
+        self.inner.has_independent_input_lane(args)
+    }
+
+    async fn protected_resource_ownership(
+        &self,
+        adapter_id: &str,
+        args: &Value,
+    ) -> cua_driver_core::tool::ProtectedResourceOwnership {
+        self.inner.protected_resource_ownership(adapter_id, args).await
+    }
+
+    async fn protected_resource_scope(
+        &self,
+        adapter_id: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, cua_driver_core::tool::ProtectedResourceScopeError> {
+        self.inner.protected_resource_scope(adapter_id, args).await
+    }
+
+    async fn validate_protected_resource_scope(
+        &self,
+        adapter_id: &str,
+        args: &Value,
+        approved_scope: &Value,
+    ) -> Result<(), cua_driver_core::tool::ProtectedResourceScopeError> {
+        self.inner
+            .validate_protected_resource_scope(adapter_id, args, approved_scope)
+            .await
+    }
+
+    async fn invoke(&self, args: Value) -> ToolResult {
+        if !visual_requested(&args) {
+            return self.inner.invoke(args).await;
+        }
+        let target = if args.get("scope").and_then(Value::as_str) == Some("desktop") {
+            None
+        } else {
+            args.get("window_id").and_then(Value::as_u64)
+        };
+        let target_pid = args
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok());
+        let before = target.map(|hwnd| {
+            tokio::task::spawn_blocking(move || {
+                crate::capture::screenshot_window_captured_image(hwnd)
+            })
+        });
+        let before = match before {
+            Some(task) => match task.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            },
+            None => Err("window_target_required".to_owned()),
+        };
+        let mut result = self.inner.invoke(args).await;
+        if result.is_error == Some(true) {
+            return result;
+        }
+        if let Some(pid) = target_pid {
+            wait_for_visual_target_input_idle(pid, 150).await;
+        }
+        let visual = match (target, before) {
+            (Some(hwnd), Ok(before)) => {
+                adaptive_visual_verification(hwnd, &before, None, None).await
+            }
+            (_, Err(reason)) => visual_unknown(format!("before_capture_failed:{reason}")),
+            (None, _) => visual_unknown("window_target_required"),
+        };
+        attach_visual(&mut result, visual);
+        result
+    }
+}
+
 #[cfg(test)]
 mod drag_modifier_tests {
     use super::{

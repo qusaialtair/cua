@@ -260,6 +260,7 @@ impl Tool for ClickTool {
                     "from_zoom":{"type":"boolean","description":"When true, x and y are pixel coordinates in the last `zoom` image for this pid. The driver maps them back to window coords."},
                     "scope":{"type":"string","enum":["window","desktop"],"default":"window","description":"Coordinate frame (default \"window\"). Pass \"desktop\" with x,y and no pid/window_id for a screen-absolute click in get_desktop_state coordinates."},
                     "observe": super::observe::schema(),
+                    "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to compare raw full-window pixel captures before and after the click and attach exact pixel-diff evidence as `visual_verification` (changed pixels/bounds, or unknown with reason). Opt-in because it adds before/after captures and bounded adaptive recapture. Pixel evidence is not semantic confirmation."},
                     "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                     "keep_foreground":{"type":"boolean","default":false,"description":"Default false. When true with delivery_mode:\"foreground\", do not restore the prior foreground window afterward. Use for multi-step popup menu or dialog flows where restoring focus immediately dismisses the opened menu."}
                 },"additionalProperties":false
@@ -1604,6 +1605,11 @@ mod click_capture_id_schema_tests {
             .get("keep_foreground")
             .expect("keep_foreground present");
         assert_eq!(keep_fg["type"], "boolean");
+        let visual = props
+            .get("visual_verify")
+            .expect("visual_verify present");
+        assert_eq!(visual["type"], "boolean");
+        assert_eq!(visual["default"], false);
     }
 
     #[test]
