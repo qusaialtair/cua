@@ -472,6 +472,8 @@ fn walker_node(element_index: Option<usize>, element_ptr: usize) -> crate::uia::
         value: None,
         automation_id: None,
         help_text: None,
+        accelerator_key: None,
+        access_key: None,
         actions: Vec::new(),
         enabled: Some(true),
         selected: None,

@@ -820,6 +820,8 @@ mod tests {
             value: value.map(str::to_owned),
             automation_id: None,
             help_text: None,
+            accelerator_key: None,
+            access_key: None,
             actions: actions.iter().map(|value| (*value).to_owned()).collect(),
             enabled: None,
             selected: None,

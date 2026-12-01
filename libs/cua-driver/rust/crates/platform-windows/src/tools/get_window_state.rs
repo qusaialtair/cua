@@ -24,6 +24,8 @@ mod get_window_state_actions_tests {
             value: None,
             automation_id: None,
             help_text: None,
+            accelerator_key: None,
+            access_key: None,
             actions,
             enabled: Some(true),
             selected: None,
@@ -97,6 +99,16 @@ mod get_window_state_actions_tests {
         n.is_password = Some(false);
         let entry = build_element_entry(&n, None).unwrap();
         assert_eq!(entry["is_password"], json!(false));
+    }
+
+    #[test]
+    fn element_entry_includes_keyboard_command_metadata() {
+        let mut n = node(vec!["invoke".to_owned()]);
+        n.accelerator_key = Some("Ctrl+N".to_owned());
+        n.access_key = Some("Alt+F".to_owned());
+        let entry = build_element_entry(&n, None).unwrap();
+        assert_eq!(entry["accelerator_key"], json!("Ctrl+N"));
+        assert_eq!(entry["access_key"], json!("Alt+F"));
     }
 
     #[test]
@@ -238,6 +250,12 @@ fn build_element_entry(
     }
     if let Some(is_password) = n.is_password {
         entry["is_password"] = json!(is_password);
+    }
+    if let Some(accelerator_key) = n.accelerator_key.clone() {
+        entry["accelerator_key"] = json!(accelerator_key);
+    }
+    if let Some(access_key) = n.access_key.clone() {
+        entry["access_key"] = json!(access_key);
     }
     if !n.actions.is_empty() {
         entry["actions"] = json!(n.actions);
@@ -385,7 +403,7 @@ impl Tool for GetWindowStateTool {
                 (explicit `element_token`, `frame`, `parent_index`, `value`, `actions` per row), \
                 or `\"both\"` for both (about twice the size). `Edit` elements carry \
                 `is_password` (`true` for a password field), and the Markdown row marks a \
-                password field with `password`.\n\n\
+                password field with `password`. When a provider exposes keyboard command metadata, rows carry raw `accelerator_key` / `access_key` values (Markdown `accelerator=` / `access_key=`); use them to inventory keyboard-first command surfaces before pixel hunting, but verify version/localization before sending keys.\n\n\
                 Size: a read is bounded by default (`max_elements` 250, or the saved \
                 `get_window_state.max_elements` from `set_config`; `get_config` shows it). When the walk stops at \
                 that budget the response says `Tree truncated at max_elements=…` and `truncated: \

@@ -506,6 +506,8 @@ mod tests {
             value: None,
             automation_id: None,
             help_text: None,
+            accelerator_key: None,
+            access_key: None,
             actions: actions.iter().map(|value| (*value).to_owned()).collect(),
             enabled: None,
             selected: None,

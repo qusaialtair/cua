@@ -24,7 +24,7 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationElementArray, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On,
     TreeScope, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_AccessKeyPropertyId, UIA_AcceleratorKeyPropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
     UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
     UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_RangeValuePatternId,
@@ -58,6 +58,11 @@ pub struct UiaNode {
     pub value: Option<String>,
     pub automation_id: Option<String>,
     pub help_text: Option<String>,
+    /// UIA AcceleratorKey, when the provider exposes one (for example Ctrl+N).
+    /// Preserved as raw provider metadata for keyboard-command inventory.
+    pub accelerator_key: Option<String>,
+    /// UIA AccessKey, when the provider exposes one (for example Alt+F).
+    pub access_key: Option<String>,
     pub actions: Vec<String>,
     /// Enabled state reported by UIA. `None` is reserved for fallback
     /// backends that cannot establish it.
@@ -722,6 +727,8 @@ unsafe fn node_cache_request(
         UIA_AutomationIdPropertyId,
         UIA_ClassNamePropertyId,
         UIA_HelpTextPropertyId,
+        UIA_AcceleratorKeyPropertyId,
+        UIA_AccessKeyPropertyId,
         UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId,
         UIA_IsPasswordPropertyId,
@@ -880,6 +887,8 @@ fn emit_cached_node(
     let descendant_in_web_content =
         in_web_content || (control_type.eq_ignore_ascii_case("Document") && !native_document);
     let help_text = read_cached_bstr(element, UIA_HelpTextPropertyId);
+    let accelerator_key = read_cached_bstr(element, UIA_AcceleratorKeyPropertyId);
+    let access_key = read_cached_bstr(element, UIA_AccessKeyPropertyId);
     let enabled = read_cached_bool(element, UIA_IsEnabledPropertyId);
     let selected = read_cached_selected(element);
     // A disabled control is indexed and published with `enabled: false`, as on
@@ -919,6 +928,8 @@ fn emit_cached_node(
                 value: value.clone(),
                 automation_id: automation_id.clone(),
                 help_text: help_text.clone(),
+                accelerator_key: accelerator_key.clone(),
+                access_key: access_key.clone(),
                 actions: actions.clone(),
                 enabled,
                 selected,
@@ -941,6 +952,8 @@ fn emit_cached_node(
                 value: value.clone(),
                 automation_id: automation_id.clone(),
                 help_text: help_text.clone(),
+                accelerator_key: accelerator_key.clone(),
+                access_key: access_key.clone(),
                 actions: vec![],
                 enabled,
                 selected,
@@ -1234,6 +1247,12 @@ pub(crate) fn format_node_line(node: &UiaNode) -> String {
         if let Some(h) = &node.help_text {
             attrs.push(format!("help=\"{}\"", h));
         }
+        if let Some(accelerator) = &node.accelerator_key {
+            attrs.push(format!("accelerator=\"{}\"", accelerator));
+        }
+        if let Some(access_key) = &node.access_key {
+            attrs.push(format!("access_key=\"{}\"", access_key));
+        }
         if node.enabled == Some(false) {
             attrs.push("enabled=false".to_owned());
         }
@@ -1256,6 +1275,16 @@ pub(crate) fn format_node_line(node: &UiaNode) -> String {
         }
         if node.is_password == Some(true) {
             s.push_str(" [password]");
+        }
+        let mut attrs = Vec::new();
+        if let Some(accelerator) = &node.accelerator_key {
+            attrs.push(format!("accelerator=\"{}\"", accelerator));
+        }
+        if let Some(access_key) = &node.access_key {
+            attrs.push(format!("access_key=\"{}\"", access_key));
+        }
+        if !attrs.is_empty() {
+            s.push_str(&format!(" [{}]", attrs.join(" ")));
         }
     }
     s
@@ -1286,6 +1315,8 @@ mod tests {
             value: None,
             automation_id: Some("chk-reset".into()),
             help_text: None,
+            accelerator_key: None,
+            access_key: None,
             actions: vec!["toggle".into()],
             enabled: Some(false),
             selected: Some(false),
@@ -1311,6 +1342,37 @@ mod tests {
         assert_eq!(
             format_node_line(&enabled),
             "- [7] CheckBox \"Reset\" [id=chk-reset actions=[toggle]]"
+        );
+    }
+
+    #[test]
+    fn keyboard_command_metadata_is_visible_in_tree_rows() {
+        let node = UiaNode {
+            element_index: Some(3),
+            control_type: "MenuItem".into(),
+            name: Some("New".into()),
+            value: None,
+            automation_id: None,
+            help_text: None,
+            accelerator_key: Some("Ctrl+N".into()),
+            access_key: Some("Alt+F".into()),
+            actions: vec!["invoke".into()],
+            enabled: Some(true),
+            selected: None,
+            is_password: None,
+            element_ptr: 0,
+            center_x: 0,
+            center_y: 0,
+            rect: None,
+            msaa_role: None,
+            depth: 0,
+            parent_element_index: None,
+            in_web_content: false,
+            native_document: false,
+        };
+        assert_eq!(
+            format_node_line(&node),
+            "- [3] MenuItem \"New\" [accelerator=\"Ctrl+N\" access_key=\"Alt+F\" actions=[invoke]]"
         );
     }
 
