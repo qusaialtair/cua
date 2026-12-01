@@ -370,6 +370,19 @@ pub fn is_gtk_target_window(hwnd: u64) -> bool {
     class.starts_with("gdkWindow") || class.starts_with("gdkSurface")
 }
 
+/// Detect SDL/game-loop windows whose content is custom-rendered rather than
+/// UIA-addressable. Pygame registers the exact `pygame` class on Windows;
+/// SDL's own fallback class is commonly `SDL_app`. Posted mouse input reaches
+/// the event loop directly, while a full UIA subtree hit-test can cost about a
+/// second before reporting the expected miss.
+pub fn is_sdl_target_window(hwnd: u64) -> bool {
+    is_sdl_class_name(&read_class_name(hwnd))
+}
+
+fn is_sdl_class_name(class: &str) -> bool {
+    class == "pygame" || class == "SDL_app" || class.starts_with("SDL_app.")
+}
+
 /// Read a window's class name into an owned String. Best-effort; returns
 /// `"<unknown>"` on any failure so it can drop straight into a diagnostic.
 pub fn read_class_name(hwnd: u64) -> String {
@@ -501,6 +514,15 @@ mod tests {
         assert!(is_tk_class_name("TkTopLevel.1"));
         assert!(!is_tk_class_name("TkChild"));
         assert!(!is_tk_class_name("Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn detects_sdl_game_loop_classes_without_matching_unrelated_windows() {
+        assert!(is_sdl_class_name("pygame"));
+        assert!(is_sdl_class_name("SDL_app"));
+        assert!(is_sdl_class_name("SDL_app.1"));
+        assert!(!is_sdl_class_name("TkTopLevel"));
+        assert!(!is_sdl_class_name("Chrome_WidgetWin_1"));
     }
 
     #[test]

@@ -1287,7 +1287,12 @@ impl Tool for ClickTool {
                     Err(error) => ToolResult::error(format!("Task error: {error}")),
                 };
             }
-            let use_uia = (btn == "left" || btn == "middle") && count == 1;
+            // SDL game-loop surfaces are custom-rendered: they rarely expose a
+            // useful UIA subtree, but posted input reaches their event loop
+            // directly. Skip the potentially expensive subtree hit-test instead
+            // of paying a visible latency penalty for the expected miss.
+            let use_uia = (btn == "left" || btn == "middle") && count == 1
+                && !crate::input::delivery::is_sdl_target_window(hwnd);
             if use_uia {
                 let outcome = tokio::task::spawn_blocking({
                     let admitted = admitted.clone();
