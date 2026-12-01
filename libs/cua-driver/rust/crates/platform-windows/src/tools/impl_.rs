@@ -302,6 +302,35 @@ pub(crate) async fn overlay_glide_to(key: &str, sx: f64, sy: f64) {
     overlay_glide_to_target(key, sx, sy, None).await;
 }
 
+/// Fire-and-forget variant of [`overlay_glide_to`] for background input.
+/// The cursor remains cosmetic: posted/injected input is correct whether or
+/// not the visible glide has arrived, so strict-background actions must not
+/// pay the direct/batched visual synchronization budget. Explicit foreground
+/// actions still use the blocking variant for a more legible visible handoff.
+pub(crate) fn overlay_start_glide_to(key: &str, sx: f64, sy: f64) {
+    overlay_start_glide_to_target(key, sx, sy, None);
+}
+
+/// [`overlay_start_glide_to`] with the targeted element's screen rect.
+pub(crate) fn overlay_start_glide_to_target(
+    key: &str,
+    sx: f64,
+    sy: f64,
+    target: Option<[f64; 4]>,
+) {
+    if key.is_empty() || !crate::overlay::is_enabled(key) {
+        return;
+    }
+    if crate::overlay::current_position(key).is_none() {
+        crate::overlay::send_command(
+            key.to_owned(),
+            cursor_overlay::OverlayCommand::ClickPulse { x: sx, y: sy },
+        );
+        return;
+    }
+    crate::overlay::start_cursor_glide_to_target(key.to_owned(), sx, sy, target);
+}
+
 /// [`overlay_glide_to`] with the targeted element's screen rect
 /// `[x, y, width, height]` (same space as `sx`/`sy`); `None` for pixel actions.
 pub(crate) async fn overlay_glide_to_target(key: &str, sx: f64, sy: f64, target: Option<[f64; 4]>) {

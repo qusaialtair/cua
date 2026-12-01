@@ -547,6 +547,36 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
     let _ = await_arrival(rx).await;
 }
 
+/// Start the same visual cursor glide as [`animate_cursor_to_target`] without
+/// waiting for arrival. Input correctness never depends on the cosmetic
+/// cursor; strict-background actions use this so a cross-screen glide cannot
+/// serialize delivery. The render thread still completes the glide visually.
+pub fn start_cursor_glide_to_target(key: CursorKey, x: f64, y: f64, target: Option<[f64; 4]>) {
+    if key.is_empty() {
+        return;
+    }
+    seed_start_if_unplaced(&key, x, y);
+    let should_animate = {
+        let guard = RENDER.lock().unwrap();
+        guard
+            .as_ref()
+            .and_then(|m| m.cursors.get(&key))
+            .is_some_and(|rs| rs.core.animates())
+    };
+    if !should_animate {
+        return;
+    }
+    send_command(
+        key,
+        OverlayCommand::MoveTo {
+            x,
+            y,
+            end_heading_radians: std::f64::consts::FRAC_PI_4,
+            target,
+        },
+    );
+}
+
 /// Spin up the overlay on a dedicated thread (STA for Win32 message loop).
 /// This is a non-blocking call — the overlay runs on its own thread.
 pub fn run_on_thread() {
