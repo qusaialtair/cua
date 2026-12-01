@@ -2679,7 +2679,11 @@ export type DragInput = {
     durationMs?: bigint,
     steps?: bigint,
     button?: ClickButton,
-    modifier?: Array<string>
+    modifier?: Array<string>,
+    /**
+     * Opt in to before/after pixel and stroke-shape evidence on platforms that support it.
+     */
+    visualVerify?: boolean
 }
 
 /**
@@ -2713,7 +2717,8 @@ const FfiConverterTypeDragInput = (() => {
                 durationMs: FfiConverterOptionalUInt64.read(from),
                 steps: FfiConverterOptionalUInt64.read(from),
                 button: FfiConverterOptionalTypeClickButton.read(from),
-                modifier: FfiConverterOptionalSequenceString.read(from)
+                modifier: FfiConverterOptionalSequenceString.read(from),
+                visualVerify: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -2728,6 +2733,7 @@ const FfiConverterTypeDragInput = (() => {
             FfiConverterOptionalUInt64.write(value.steps, into);
             FfiConverterOptionalTypeClickButton.write(value.button, into);
             FfiConverterOptionalSequenceString.write(value.modifier, into);
+            FfiConverterOptionalBoolean.write(value.visualVerify, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterFloat64.allocationSize(value.fromX) +
@@ -2740,7 +2746,8 @@ const FfiConverterTypeDragInput = (() => {
              FfiConverterOptionalUInt64.allocationSize(value.durationMs) +
              FfiConverterOptionalUInt64.allocationSize(value.steps) +
              FfiConverterOptionalTypeClickButton.allocationSize(value.button) +
-             FfiConverterOptionalSequenceString.allocationSize(value.modifier);
+             FfiConverterOptionalSequenceString.allocationSize(value.modifier) +
+             FfiConverterOptionalBoolean.allocationSize(value.visualVerify);
 
         }
     };

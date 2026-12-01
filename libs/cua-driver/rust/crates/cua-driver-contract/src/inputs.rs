@@ -990,6 +990,9 @@ pub struct DragInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_list_schema")]
     pub modifier: Option<Vec<String>>,
+    /// Opt in to before/after pixel and stroke-shape evidence on platforms that support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verify: Option<bool>,
 }
 
 impl ToolInput for DragInput {
@@ -1212,6 +1215,10 @@ mod tests {
         assert!(schema["properties"].get("capture_id").is_some());
         assert_eq!(schema["properties"]["capture_id"]["minLength"], 1);
         assert_eq!(schema["properties"]["visual_verify"]["type"], "boolean");
+        assert_eq!(
+            DragInput::input_schema()["properties"]["visual_verify"]["type"],
+            "boolean"
+        );
         assert_eq!(
             schema["properties"]["element_token"]["pattern"],
             "^s[0-9a-f]{8}:[0-9]+$"

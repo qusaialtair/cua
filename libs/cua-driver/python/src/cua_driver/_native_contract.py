@@ -4240,7 +4240,7 @@ class _UniffiFfiConverterOptionalSequenceString(_UniffiConverterRustBuffer):
 
 @dataclass
 class DragInput:
-    def __init__(self, *, from_x:float, from_y:float, to_x:float, to_y:float, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], duration_ms:typing.Optional[int], steps:typing.Optional[int], button:typing.Optional[ClickButton], modifier:typing.Optional[typing.List[str]]):
+    def __init__(self, *, from_x:float, from_y:float, to_x:float, to_y:float, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], duration_ms:typing.Optional[int], steps:typing.Optional[int], button:typing.Optional[ClickButton], modifier:typing.Optional[typing.List[str]], visual_verify:typing.Optional[bool]):
         self.from_x = from_x
         self.from_y = from_y
         self.to_x = to_x
@@ -4252,12 +4252,13 @@ class DragInput:
         self.steps = steps
         self.button = button
         self.modifier = modifier
+        self.visual_verify = visual_verify
 
 
 
 
     def __str__(self):
-        return "DragInput(from_x={}, from_y={}, to_x={}, to_y={}, target={}, scope={}, session={}, duration_ms={}, steps={}, button={}, modifier={})".format(self.from_x, self.from_y, self.to_x, self.to_y, self.target, self.scope, self.session, self.duration_ms, self.steps, self.button, self.modifier)
+        return "DragInput(from_x={}, from_y={}, to_x={}, to_y={}, target={}, scope={}, session={}, duration_ms={}, steps={}, button={}, modifier={}, visual_verify={})".format(self.from_x, self.from_y, self.to_x, self.to_y, self.target, self.scope, self.session, self.duration_ms, self.steps, self.button, self.modifier, self.visual_verify)
     def __eq__(self, other):
         if self.from_x != other.from_x:
             return False
@@ -4281,6 +4282,8 @@ class DragInput:
             return False
         if self.modifier != other.modifier:
             return False
+        if self.visual_verify != other.visual_verify:
+            return False
         return True
 
 class _UniffiFfiConverterTypeDragInput(_UniffiConverterRustBuffer):
@@ -4298,6 +4301,7 @@ class _UniffiFfiConverterTypeDragInput(_UniffiConverterRustBuffer):
             steps=_UniffiFfiConverterOptionalUInt64.read(buf),
             button=_UniffiFfiConverterOptionalTypeClickButton.read(buf),
             modifier=_UniffiFfiConverterOptionalSequenceString.read(buf),
+            visual_verify=_UniffiFfiConverterOptionalBoolean.read(buf),
         )
 
     @staticmethod
@@ -4313,6 +4317,7 @@ class _UniffiFfiConverterTypeDragInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalUInt64.check_lower(value.steps)
         _UniffiFfiConverterOptionalTypeClickButton.check_lower(value.button)
         _UniffiFfiConverterOptionalSequenceString.check_lower(value.modifier)
+        _UniffiFfiConverterOptionalBoolean.check_lower(value.visual_verify)
 
     @staticmethod
     def write(value, buf):
@@ -4327,6 +4332,7 @@ class _UniffiFfiConverterTypeDragInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalUInt64.write(value.steps, buf)
         _UniffiFfiConverterOptionalTypeClickButton.write(value.button, buf)
         _UniffiFfiConverterOptionalSequenceString.write(value.modifier, buf)
+        _UniffiFfiConverterOptionalBoolean.write(value.visual_verify, buf)
 
 @dataclass
 class ElementCustomAction:
