@@ -564,6 +564,18 @@ impl Tool for DragTool {
             }
         };
 
+        if delivery.is_background() && crate::input::delivery::is_tk_target_window(hwnd) {
+            if allow_foreground_fallback {
+                foreground_fallback = true;
+            } else {
+                return crate::input::delivery::pointer_reading_toolkit_unavailable_error(
+                    hwnd,
+                    EventKind::MouseMove,
+                    "tk",
+                );
+            }
+        }
+
         // Compute screen-coord endpoints. Same correction as the click
         // tools — bitmap pixels are anchored to the DWM-frame top-left,
         // not the client area top-left (see `bitmap_to_screen` doc).

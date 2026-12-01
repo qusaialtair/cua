@@ -565,30 +565,6 @@ pub fn send_click_synthesized_mods(
     )
 }
 
-/// Non-activating SendInput click for strict background delivery. Unlike the
-/// compatibility actuator above, this refuses an occluded point instead of
-/// temporarily raising the target into the user's visible z-order. The point
-/// must already hit-test to the target; the click still uses real system input
-/// because retained-mode frameworks such as Tk poll mouse-button state.
-pub fn send_click_synthesized_mods_strict_background(
-    target: u64,
-    sx: i32,
-    sy: i32,
-    count: usize,
-    button: &str,
-    modifiers: &[&str],
-) -> Result<()> {
-    send_click_synthesized_mods_impl(
-        target,
-        sx,
-        sy,
-        count,
-        button,
-        modifiers,
-        ClickMode::NonActivatingNoRaise,
-    )
-}
-
 /// SendInput click for an explicit foreground request. Unlike the historical
 /// z-order-assisted path, this activates the target and does not add
 /// `WS_EX_NOACTIVATE`, so retained-mode frameworks such as WPF process the
@@ -619,7 +595,6 @@ pub fn send_click_synthesized_desktop_mods(
 #[derive(Clone, Copy, PartialEq)]
 enum ClickMode {
     NonActivating,
-    NonActivatingNoRaise,
     Window,
     Desktop,
 }
@@ -634,7 +609,6 @@ fn send_click_synthesized_mods_impl(
     mode: ClickMode,
 ) -> Result<()> {
     let activate = matches!(mode, ClickMode::Window | ClickMode::Desktop);
-    let strict_no_raise = mode == ClickMode::NonActivatingNoRaise;
     let target = HWND(target as *mut _);
     if target.0.is_null() {
         bail!("invalid target hwnd");
@@ -757,16 +731,8 @@ fn send_click_synthesized_mods_impl(
         } else {
             None
         };
-        if strict_no_raise && !crate::input::inject::target_visible_at_point(target, sx, sy) {
-            let occluder = crate::input::inject::occluder_description_at_point(target, sx, sy);
-            bail!(
-                "background coordinate input cannot reach this target at ({sx},{sy}) \
-                 — it is occluded by another window ({occluder}; raising it would break the \
-                 no-foreground contract). Escalate to delivery_mode:\"foreground\"."
-            );
-        }
         let noactivate = (!activate).then(|| crate::input::NoActivateGuard::arm(target));
-        if !activate && !strict_no_raise {
+        if !activate {
             let _ = SetWindowPos(
                 target,
                 Some(HWND_TOPMOST),
@@ -857,7 +823,7 @@ fn send_click_synthesized_mods_impl(
         } else {
             40
         }));
-        if !was_topmost && !activate && !strict_no_raise {
+        if !was_topmost && !activate {
             let _ = SetWindowPos(
                 target,
                 Some(HWND_NOTOPMOST),
@@ -869,7 +835,7 @@ fn send_click_synthesized_mods_impl(
             );
         }
         if !activate {
-            if !strict_no_raise && !prev_fg.0.is_null() && prev_fg != target {
+            if !prev_fg.0.is_null() && prev_fg != target {
                 let _ = SetWindowPos(
                     prev_fg,
                     Some(HWND_TOP),

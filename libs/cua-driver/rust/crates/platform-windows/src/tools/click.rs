@@ -1068,6 +1068,13 @@ impl Tool for ClickTool {
             if (x, y) != (cx, cy) {
                 crate::recording_hooks::capture_dispatch_click_target(hwnd, pid, x, y);
             }
+            if delivery.is_background() && crate::input::delivery::is_tk_target_window(hwnd) {
+                return crate::input::delivery::pointer_reading_toolkit_unavailable_error(
+                    hwnd,
+                    EventKind::MouseClick,
+                    "tk",
+                );
+            }
             let btn = button.clone();
             let action_name = if btn == "right" {
                 "ShowMenu"
@@ -1316,56 +1323,19 @@ impl Tool for ClickTool {
             }
 
             // Tk derives click state from the live system input queue rather
-            // than trusting posted mouse messages. Use the non-activating
-            // SendInput actuator: it performs a real coordinate click at an
-            // already-visible point, refuses occlusion rather than raising the
-            // window, keeps Tk from foregrounding with WS_EX_NOACTIVATE, and
-            // restores the user's cursor after the click. Synthetic pen/touch does not
-            // update the mouse-button state Tk polls, so it can report
-            // successful injection while Tk emits no ButtonPress at all.
+            // than trusting posted mouse messages. The only effective Windows
+            // route therefore warps the real cursor and uses SendInput, which is
+            // foreground/HID semantics rather than strict background delivery.
+            // Match the cross-platform pointer-reading-toolkit contract: refuse
+            // honestly instead of borrowing the user's pointer or trusting
+            // synthetic pen/touch injection that can report success while Tk
+            // emits no ButtonPress at all.
             if delivery.is_background() && crate::input::delivery::is_tk_target_window(hwnd) {
-                let btn2 = btn.clone();
-                let mods_owned = modifiers.clone();
-                let sent = tokio::task::spawn_blocking({
-                    let admitted = admitted.clone();
-                    move || {
-                        let _admission = &admitted;
-                        let mod_refs: Vec<&str> = mods_owned.iter().map(String::as_str).collect();
-                        crate::input::send_click_synthesized_mods_strict_background(
-                            hwnd, sx_i, sy_i, count, &btn2, &mod_refs,
-                        )
-                    }
-                })
-                .await;
-                return match sent {
-                    Ok(Ok(())) => {
-                        use cua_driver_core::action_record::{
-                            ActionEffect, ActionExecutionRecord, ActionTransport, ActualDelivery,
-                            RequestedDelivery,
-                        };
-                        let mut record = ActionExecutionRecord::new(
-                            ActionEffect::Unverifiable,
-                            ActionTransport::WindowsSendInput,
-                            RequestedDelivery::Background,
-                        );
-                        record.actual_delivery = Some(ActualDelivery::Background);
-                        ToolResult::text(format!(
-                            "✅ Sent click via non-activating SendInput to Tk pid {pid} at ({sx},{sy}) (background, cursor restored)."
-                        ))
-                        .with_structured(json!({
-                            "path": "send_input",
-                            "verified": false,
-                            "effect": "unverifiable"
-                        }))
-                        .with_action_record(record)
-                    }
-                    Ok(Err(error)) => crate::input::delivery::background_injection_error(
-                        hwnd,
-                        EventKind::MouseClick,
-                        &error,
-                    ),
-                    Err(error) => ToolResult::error(format!("Task error: {error}")),
-                };
+                return crate::input::delivery::pointer_reading_toolkit_unavailable_error(
+                    hwnd,
+                    EventKind::MouseClick,
+                    "tk",
+                );
             }
 
             // UIA completed with a miss or was not applicable. Known dropped surfaces other than direct

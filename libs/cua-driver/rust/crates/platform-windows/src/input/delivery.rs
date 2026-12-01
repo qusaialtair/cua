@@ -399,6 +399,41 @@ pub fn read_class_name(hwnd: u64) -> String {
     String::from_utf16_lossy(&buf[..n as usize])
 }
 
+/// Build the structured refusal for toolkits that derive pointer or button
+/// state from the live system input queue. A real SendInput/click activation
+/// route can reach these toolkits only by moving or otherwise sharing the
+/// user's hardware pointer, which is foreground/HID semantics rather than
+/// background delivery. Restoration after the fact does not make that borrow
+/// background-safe.
+pub fn pointer_reading_toolkit_unavailable_error(
+    hwnd: u64,
+    kind: EventKind,
+    toolkit: &str,
+) -> cua_driver_core::protocol::ToolResult {
+    let class = read_class_name(hwnd);
+    let text = format!(
+        concat!(
+            "Background delivery is not available for this {} target on this event kind ({}): ",
+            "the target toolkit reads live pointer/mouse-button state, which background PID-routed ",
+            "input cannot provide. Retry this action with delivery_mode:\"foreground\"; Cua Driver ",
+            "will activate the target for the action and restore the previous foreground afterward."
+        ),
+        toolkit,
+        kind.name()
+    );
+    cua_driver_core::delivery::background_unavailable_result(
+        text,
+        "background_unavailable",
+        format!("{toolkit} reads live pointer and mouse-button state; only foreground HID input can supply it"),
+        serde_json::json!({
+            "target_class": class,
+            "event_kind": kind.name(),
+            "reason": "pointer_reading_toolkit",
+            "toolkit": toolkit,
+        }),
+    )
+}
+
 /// Build the structured `background_unavailable` error returned when
 /// `delivery_mode:"background"` would silently drop.
 pub fn background_unavailable_error(
@@ -545,6 +580,31 @@ mod tests {
         assert!(tk_drops_event(EventKind::TextInput));
         assert!(!tk_drops_event(EventKind::MouseMove));
         assert!(!tk_drops_event(EventKind::MouseScroll));
+    }
+
+    #[test]
+    fn pointer_reading_toolkit_refusal_has_cross_platform_evidence_fields() {
+        let result = pointer_reading_toolkit_unavailable_error(0, EventKind::MouseClick, "tk");
+        let structured = result.structured_content.as_ref().expect("structured");
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured["code"].as_str(), Some("background_unavailable"));
+        assert_eq!(structured["effect"].as_str(), Some("refused"));
+        assert_eq!(
+            structured["reason"].as_str(),
+            Some("pointer_reading_toolkit")
+        );
+        assert_eq!(structured["toolkit"].as_str(), Some("tk"));
+        assert_eq!(structured["event_kind"].as_str(), Some("mouse_click"));
+        assert_eq!(
+            structured["escalation"]["recommended"].as_str(),
+            Some("foreground")
+        );
+        let text = match &result.content[0] {
+            cua_driver_core::protocol::Content::Text { text, .. } => text,
+            _ => panic!("expected text content"),
+        };
+        assert!(text.contains("live pointer/mouse-button state"));
+        assert!(text.contains("delivery_mode:\"foreground\""));
     }
 
     #[test]
