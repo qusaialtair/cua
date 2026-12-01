@@ -630,6 +630,19 @@ impl Tool for DragTool {
             }
         }
 
+        // WPF's Wisp stylus stack is categorically foreground-bound for drags:
+        // synthetic pen/touch injection is not merely unreliable, it is not a
+        // valid background route at all. When the caller explicitly opted into
+        // per-call foreground fallback, skip the doomed injection attempt and
+        // use the same foreground SendInput rung already used for composition
+        // XAML. Chromium/GTK still try background injection first.
+        if delivery.is_background()
+            && allow_foreground_fallback
+            && crate::input::delivery::is_wpf_target_window(hwnd)
+        {
+            foreground_fallback = true;
+        }
+
         // delivery_mode:"background" — if a PostMessage drag would silently drop
         // (Chromium/WPF/GTK canvas content reads mouse from the system input
         // queue, not the per-window queue), fall back to coordinate-routed
@@ -637,6 +650,7 @@ impl Tool for DragTool {
         // no cursor move; the target is held non-activatable + cloaked for the
         // stroke (mirrors the click pen path).
         if delivery.is_background()
+            && !foreground_fallback
             && crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::MouseMove)
         {
             let target = hwnd;
