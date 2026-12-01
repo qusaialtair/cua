@@ -315,6 +315,24 @@ impl std::fmt::Display for StrokeInterrupted {
 
 impl std::error::Error for StrokeInterrupted {}
 
+/// Successful coordinate injection plus any post-delivery uncertainty the
+/// caller must surface. Synthetic pen input can move the system cursor even
+/// though it is coordinate-routed; the actuator restores movement it still
+/// owns and reports cases where that restoration is uncertain.
+#[derive(Debug, Default)]
+pub struct InjectClickOutcome {
+    pub cursor_restore_uncertainty: Option<String>,
+}
+
+impl InjectClickOutcome {
+    pub fn cursor_restore_suffix(&self) -> String {
+        self.cursor_restore_uncertainty
+            .as_deref()
+            .map(|message| format!(" {message}."))
+            .unwrap_or_default()
+    }
+}
+
 /// One down→up **pen** tap at screen `(sx, sy)`. When `barrel` is set the pen's
 /// barrel button is held for the contact, which the system maps to a secondary
 /// (right) click — both for `WM_POINTER`-aware apps (Chromium/WPF/UWP) and via
@@ -397,7 +415,7 @@ pub fn inject_click_screen(
     sy: i32,
     count: usize,
     button: &str,
-) -> Result<()> {
+) -> Result<InjectClickOutcome> {
     if target == 0 {
         bail!("inject_click_screen: null target window");
     }
@@ -435,6 +453,12 @@ pub fn inject_click_screen(
     }
     // Remember who the user had in front so we can re-assert it below.
     let prev_fg = unsafe { GetForegroundWindow() };
+    // Synthetic pen input is absolute-pointer evidence: Windows can move the
+    // physical cursor to the contact even though no mouse input was injected.
+    // Capture ownership evidence before the stroke so only movement still
+    // attributable to this call is restored afterward.
+    let mut prev_cursor = POINT::default();
+    let prev_cursor_valid = unsafe { GetCursorPos(&mut prev_cursor) }.is_ok();
     // Make the target non-activatable for the click so click-activation can't
     // steal foreground. Keep the guard alive through the asynchronous input-
     // processing settle below; dropping it immediately after injection re-opens
@@ -445,7 +469,26 @@ pub fn inject_click_screen(
     unsafe {
         settle_background_foreground(prev_fg, target_h);
     }
-    result
+    let input_reached_stream = result.is_ok()
+        || result
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.is::<StrokeInterrupted>());
+    let restore_outcome = input_reached_stream.then(|| {
+        if prev_cursor_valid {
+            crate::input::mouse::restore_cursor_if_still_at_injected_point(prev_cursor, sx, sy)
+        } else {
+            crate::input::mouse::CursorRestoreOutcome::PositionUnavailable
+        }
+    });
+    let cursor_restore_uncertainty = crate::input::mouse::cursor_restore_uncertainty(
+        &restore_outcome,
+        sx,
+        sy,
+    );
+    result.map(|_| InjectClickOutcome {
+        cursor_restore_uncertainty,
+    })
 }
 
 /// True when `target`'s top-level root is the window actually visible at screen

@@ -206,8 +206,9 @@ impl Tool for DoubleClickTool {
                 })
                 .await;
                 return match inj {
-                    Ok(Ok(())) => ToolResult::text(format!(
-                        "✅ Injected double-click to [{idx}] at screen ({cx},{cy}) (background, no foreground swap)."
+                    Ok(Ok(outcome)) => ToolResult::text(format!(
+                        "✅ Injected double-click to [{idx}] at screen ({cx},{cy}) (background, no foreground swap).{}",
+                        outcome.cursor_restore_suffix()
                     )),
                     Ok(Err(e)) => crate::input::delivery::background_injection_error(
                         hwnd,
@@ -328,8 +329,9 @@ impl Tool for DoubleClickTool {
                 })
                 .await;
                 return match inj {
-                    Ok(Ok(())) => ToolResult::text(format!(
-                        "✅ Injected double-click to pid {pid} at screen ({sx_i},{sy_i}) (background, no foreground swap)."
+                    Ok(Ok(outcome)) => ToolResult::text(format!(
+                        "✅ Injected double-click to pid {pid} at screen ({sx_i},{sy_i}) (background, no foreground swap).{}",
+                        outcome.cursor_restore_suffix()
                     )),
                     Ok(Err(e)) => crate::input::delivery::background_injection_error(
                         hwnd,

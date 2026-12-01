@@ -1118,16 +1118,18 @@ impl Tool for ClickTool {
                     let _admission = &admitted;
                     if inject {
                         crate::input::inject_click_screen(hwnd, x, y, count, &btn)
+                            .map(|outcome| (true, outcome.cursor_restore_suffix()))
                     } else {
                         crate::input::post_click_screen(hwnd, x, y, count, &btn)
+                            .map(|_| (false, String::new()))
                     }
                 }
             })
             .await;
             match sent {
-                Ok(Ok(())) => {
+                Ok(Ok((_used_injection, cursor_restore_suffix))) => {
                     let (message, transport) = if inject {
-                        (format!("✅ Injected click on [{idx}] (screen ({x},{y}), background, no foreground swap)."),
+                        (format!("✅ Injected click on [{idx}] (screen ({x},{y}), background, no foreground swap).{cursor_restore_suffix}"),
                             ActionTransport::WindowsTargetedInjection)
                     } else {
                         (
@@ -1316,8 +1318,9 @@ impl Tool for ClickTool {
                 })
                 .await;
                 return match inj {
-                    Ok(Ok(())) => ToolResult::text(format!(
-                        "✅ Injected click to pid {pid} at ({sx},{sy}) (background, no foreground swap)."
+                    Ok(Ok(outcome)) => ToolResult::text(format!(
+                        "✅ Injected click to pid {pid} at ({sx},{sy}) (background, no foreground swap).{}",
+                        outcome.cursor_restore_suffix()
                     ))
                     .with_structured(json!({ "path": "pixel", "verified": false, "effect": "unverifiable" })),
                     Ok(Err(error)) => crate::input::delivery::background_injection_error(
@@ -1384,8 +1387,9 @@ impl Tool for ClickTool {
                 })
                 .await;
                 return match inj {
-                    Ok(Ok(())) => ToolResult::text(format!(
-                        "✅ Injected click to pid {pid} at ({sx},{sy}) (background, no foreground swap)."
+                    Ok(Ok(outcome)) => ToolResult::text(format!(
+                        "✅ Injected click to pid {pid} at ({sx},{sy}) (background, no foreground swap).{}",
+                        outcome.cursor_restore_suffix()
                     ))
                     .with_structured(json!({ "path": "pixel", "verified": false, "effect": "unverifiable" })),
                     Ok(Err(error)) => crate::input::delivery::background_injection_error(

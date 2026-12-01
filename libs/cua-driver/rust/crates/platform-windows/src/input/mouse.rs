@@ -884,7 +884,7 @@ fn cursor_still_at_injected_click(x: i32, y: i32, click_x: i32, click_y: i32) ->
     x.abs_diff(click_x) <= 2 && y.abs_diff(click_y) <= 2
 }
 
-enum CursorRestoreOutcome {
+pub(crate) enum CursorRestoreOutcome {
     Restored,
     CursorMoved,
     PositionUnavailable,
@@ -894,7 +894,7 @@ enum CursorRestoreOutcome {
 /// Restore `prev` only when the cursor is still at the point this driver
 /// injected. If the user or another app moved it in the meantime, the later
 /// movement wins and the cursor is left there.
-fn restore_cursor_if_still_at_injected_point(
+pub(crate) fn restore_cursor_if_still_at_injected_point(
     prev: POINT,
     injected_x: i32,
     injected_y: i32,
@@ -932,7 +932,7 @@ fn restore_cursor_if_still_at_injected_point(
     }
 }
 
-fn cursor_restore_uncertainty(
+pub(crate) fn cursor_restore_uncertainty(
     outcome: &Option<CursorRestoreOutcome>,
     injected_x: i32,
     injected_y: i32,
