@@ -1388,18 +1388,18 @@ impl Tool for VisualObservedDragTool {
 /// local to the clicked pixel (status bars, selection state, focus rectangles,
 /// dialogs and app chrome can all change), so this intentionally compares the
 /// full target window rather than a small point crop.
-pub struct VisualObservedClickTool<T> {
+pub struct VisualObservedActionTool<T> {
     inner: T,
 }
 
-impl<T> VisualObservedClickTool<T> {
+impl<T> VisualObservedActionTool<T> {
     pub(crate) fn new(inner: T) -> Self {
         Self { inner }
     }
 }
 
 #[async_trait]
-impl<T: Tool> Tool for VisualObservedClickTool<T> {
+impl<T: Tool> Tool for VisualObservedActionTool<T> {
     fn def(&self) -> &ToolDef {
         self.inner.def()
     }

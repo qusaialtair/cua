@@ -5562,7 +5562,11 @@ export type ScrollInput = {
      */
     session?: string,
     by?: ScrollBy,
-    amount?: bigint
+    amount?: bigint,
+    /**
+     * Opt in to before/after pixel evidence on platforms that support it.
+     */
+    visualVerify?: boolean
 }
 
 /**
@@ -5593,7 +5597,8 @@ const FfiConverterTypeScrollInput = (() => {
                 scope: FfiConverterOptionalTypeDesktopScope.read(from),
                 session: FfiConverterOptionalString.read(from),
                 by: FfiConverterOptionalTypeScrollBy.read(from),
-                amount: FfiConverterOptionalUInt64.read(from)
+                amount: FfiConverterOptionalUInt64.read(from),
+                visualVerify: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -5605,6 +5610,7 @@ const FfiConverterTypeScrollInput = (() => {
             FfiConverterOptionalString.write(value.session, into);
             FfiConverterOptionalTypeScrollBy.write(value.by, into);
             FfiConverterOptionalUInt64.write(value.amount, into);
+            FfiConverterOptionalBoolean.write(value.visualVerify, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterFloat64.allocationSize(value.x) +
@@ -5614,7 +5620,8 @@ const FfiConverterTypeScrollInput = (() => {
              FfiConverterOptionalTypeDesktopScope.allocationSize(value.scope) +
              FfiConverterOptionalString.allocationSize(value.session) +
              FfiConverterOptionalTypeScrollBy.allocationSize(value.by) +
-             FfiConverterOptionalUInt64.allocationSize(value.amount);
+             FfiConverterOptionalUInt64.allocationSize(value.amount) +
+             FfiConverterOptionalBoolean.allocationSize(value.visualVerify);
 
         }
     };

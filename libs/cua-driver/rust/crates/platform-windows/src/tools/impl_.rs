@@ -389,7 +389,7 @@ use super::{
     },
     debug_window_info::DebugWindowInfoTool,
     double_click::DoubleClickTool,
-    drag::{DragTool, VisualObservedClickTool, VisualObservedDragTool},
+    drag::{DragTool, VisualObservedActionTool, VisualObservedDragTool},
     get_accessibility_tree::GetAccessibilityTreeTool,
     get_config::GetConfigTool,
     get_cursor_position::GetCursorPositionTool,
@@ -1374,7 +1374,7 @@ pub fn build_registry_with_provider(
     r.register(Box::new(InvokeMenuTool));
     r.register(Box::new(DebugWindowInfoTool));
     r.register(pid_window_guarded(
-        VisualObservedClickTool::new(ObservedActionTool::new(
+        VisualObservedActionTool::new(ObservedActionTool::new(
             ClickTool {
                 state: state.clone(),
             },
@@ -1383,7 +1383,7 @@ pub fn build_registry_with_provider(
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        VisualObservedClickTool::new(ObservedActionTool::new(
+        VisualObservedActionTool::new(ObservedActionTool::new(
             DoubleClickTool {
                 state: state.clone(),
             },
@@ -1392,7 +1392,7 @@ pub fn build_registry_with_provider(
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        VisualObservedClickTool::new(ObservedActionTool::new(
+        VisualObservedActionTool::new(ObservedActionTool::new(
             RightClickTool {
                 state: state.clone(),
             },
@@ -1446,12 +1446,12 @@ pub fn build_registry_with_provider(
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        ObservedActionTool::new(
+        VisualObservedActionTool::new(ObservedActionTool::new(
             ScrollTool {
                 state: state.clone(),
             },
             state.clone(),
-        ),
+        )),
         &pid_window_candidates,
     ));
     cua_driver_core::clipboard::register_clipboard_tools(

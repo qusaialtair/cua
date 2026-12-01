@@ -1026,6 +1026,9 @@ pub struct ScrollInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "scroll_amount_schema")]
     pub amount: Option<u64>,
+    /// Opt in to before/after pixel evidence on platforms that support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verify: Option<bool>,
 }
 
 impl ToolInput for ScrollInput {
@@ -1217,6 +1220,10 @@ mod tests {
         assert_eq!(schema["properties"]["visual_verify"]["type"], "boolean");
         assert_eq!(
             DragInput::input_schema()["properties"]["visual_verify"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            ScrollInput::input_schema()["properties"]["visual_verify"]["type"],
             "boolean"
         );
         assert_eq!(

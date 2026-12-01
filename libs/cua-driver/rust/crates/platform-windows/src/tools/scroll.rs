@@ -55,6 +55,7 @@ impl Tool for ScrollTool {
                     "element_index": cua_driver_core::tool_schema::element_index_schema(),
                     "scope":{"type":"string","enum":["window","desktop"],"default":"window","description":"Use \"desktop\" with x,y and no pid/window_id for screen-absolute coordinates from get_desktop_state. Default \"window\"."},
                     "observe": super::observe::schema(),
+                    "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to compare raw full-window pixel captures before and after the scroll and attach exact pixel-diff evidence as `visual_verification`. Evidence is not semantic confirmation."},
                     "delivery_mode": crate::input::delivery::delivery_mode_schema()
                 },"additionalProperties":false
             }),
@@ -495,5 +496,17 @@ impl Tool for ScrollTool {
             Ok(Err(e)) => ToolResult::error(e.to_string()),
             Err(e) => ToolResult::error(format!("Task error: {e}")),
         }
+    }
+}
+
+
+#[cfg(test)]
+mod visual_verify_schema_tests {
+    use cua_driver_core::tool::Tool;
+
+    #[test]
+    fn scroll_visual_verify_schema_is_advertised() {
+        let tool = super::ScrollTool { state: super::ToolState::new(None) };
+        assert_eq!(tool.def().input_schema["properties"]["visual_verify"]["type"], "boolean");
     }
 }

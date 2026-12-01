@@ -7429,7 +7429,7 @@ class _UniffiFfiConverterOptionalTypeScrollBy(_UniffiConverterRustBuffer):
 
 @dataclass
 class ScrollInput:
-    def __init__(self, *, x:float, y:float, direction:ScrollDirection, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], by:typing.Optional[ScrollBy], amount:typing.Optional[int]):
+    def __init__(self, *, x:float, y:float, direction:ScrollDirection, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], by:typing.Optional[ScrollBy], amount:typing.Optional[int], visual_verify:typing.Optional[bool]):
         self.x = x
         self.y = y
         self.direction = direction
@@ -7438,12 +7438,13 @@ class ScrollInput:
         self.session = session
         self.by = by
         self.amount = amount
+        self.visual_verify = visual_verify
 
 
 
 
     def __str__(self):
-        return "ScrollInput(x={}, y={}, direction={}, target={}, scope={}, session={}, by={}, amount={})".format(self.x, self.y, self.direction, self.target, self.scope, self.session, self.by, self.amount)
+        return "ScrollInput(x={}, y={}, direction={}, target={}, scope={}, session={}, by={}, amount={}, visual_verify={})".format(self.x, self.y, self.direction, self.target, self.scope, self.session, self.by, self.amount, self.visual_verify)
     def __eq__(self, other):
         if self.x != other.x:
             return False
@@ -7461,6 +7462,8 @@ class ScrollInput:
             return False
         if self.amount != other.amount:
             return False
+        if self.visual_verify != other.visual_verify:
+            return False
         return True
 
 class _UniffiFfiConverterTypeScrollInput(_UniffiConverterRustBuffer):
@@ -7475,6 +7478,7 @@ class _UniffiFfiConverterTypeScrollInput(_UniffiConverterRustBuffer):
             session=_UniffiFfiConverterOptionalString.read(buf),
             by=_UniffiFfiConverterOptionalTypeScrollBy.read(buf),
             amount=_UniffiFfiConverterOptionalUInt64.read(buf),
+            visual_verify=_UniffiFfiConverterOptionalBoolean.read(buf),
         )
 
     @staticmethod
@@ -7487,6 +7491,7 @@ class _UniffiFfiConverterTypeScrollInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.check_lower(value.session)
         _UniffiFfiConverterOptionalTypeScrollBy.check_lower(value.by)
         _UniffiFfiConverterOptionalUInt64.check_lower(value.amount)
+        _UniffiFfiConverterOptionalBoolean.check_lower(value.visual_verify)
 
     @staticmethod
     def write(value, buf):
@@ -7498,6 +7503,7 @@ class _UniffiFfiConverterTypeScrollInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.write(value.session, buf)
         _UniffiFfiConverterOptionalTypeScrollBy.write(value.by, buf)
         _UniffiFfiConverterOptionalUInt64.write(value.amount, buf)
+        _UniffiFfiConverterOptionalBoolean.write(value.visual_verify, buf)
 
 
 
