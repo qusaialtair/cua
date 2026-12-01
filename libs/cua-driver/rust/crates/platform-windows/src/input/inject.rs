@@ -481,7 +481,7 @@ fn compact_window_title(raw: &str) -> String {
 /// `cause` string: `background_occluded` responses already carry `cause` in
 /// structured output, so agents can decide whether to move/close the occluder
 /// or explicitly choose foreground delivery without parsing prose heuristically.
-unsafe fn occluder_description_at_point(target: HWND, sx: i32, sy: i32) -> String {
+pub(crate) unsafe fn occluder_description_at_point(target: HWND, sx: i32, sy: i32) -> String {
     let top = WindowFromPoint(POINT { x: sx, y: sy });
     if top.0.is_null() {
         return "no window is hit-testable at that point".to_owned();

@@ -16,6 +16,17 @@ from typing import Callable, Optional
 import urllib.parse
 import urllib.request
 
+# Keep the painted canvas and oracle in physical pixels on high-DPI Windows.
+# DPI virtualization would report logical mouse coordinates while cua-driver
+# intentionally addresses physical screenshot pixels.
+if sys.platform == "win32":
+    try:
+        import ctypes
+
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except (AttributeError, OSError):
+        pass
+
 
 WIDTH = 760
 HEIGHT = 460
