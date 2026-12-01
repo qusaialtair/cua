@@ -1612,7 +1612,7 @@ fn keyup_cleanup_inputs(inserted: &[INPUT]) -> Vec<INPUT> {
 /// Returns `(inserted_keyups, required_keyups)`. This deliberately does not
 /// retry the payload itself; it only tries to avoid leaving keys physically
 /// or logically held after an already-failed input transaction.
-fn cleanup_partial_key_input(inserted: &[INPUT]) -> (u32, usize) {
+pub(crate) fn cleanup_partial_key_input(inserted: &[INPUT]) -> (u32, usize) {
     let release_events = keyup_cleanup_inputs(inserted);
     if release_events.is_empty() {
         return (0, 0);

@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_ESCAPE,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, SendInput, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
@@ -544,6 +544,34 @@ enum ClickMode {
     Desktop,
 }
 
+/// Whether the inserted prefix of an ordered mouse-input batch leaves the
+/// requested button logically down. `SendInput` inserts a batch in order, so a
+/// short read is a prefix; matching button-up events cancel earlier downs. This
+/// is the pointer analogue of the keyboard partial-batch cleanup model and is
+/// pure so the event-order contract is unit-testable without fault-injection
+/// hooks in production input code.
+fn inserted_prefix_mouse_button_down(
+    events: &[INPUT],
+    inserted: usize,
+    down_flag: MOUSE_EVENT_FLAGS,
+    up_flag: MOUSE_EVENT_FLAGS,
+) -> bool {
+    let mut down = false;
+    for input in events.iter().take(inserted.min(events.len())) {
+        if input.r#type != INPUT_MOUSE {
+            continue;
+        }
+        let flags = unsafe { input.Anonymous.mi.dwFlags };
+        if (flags & down_flag) == down_flag {
+            down = true;
+        }
+        if (flags & up_flag) == up_flag {
+            down = false;
+        }
+    }
+    down
+}
+
 fn send_click_synthesized_mods_impl(
     target: u64,
     sx: i32,
@@ -672,9 +700,26 @@ fn send_click_synthesized_mods_impl(
         // after the click loop below.
         let (mod_downs, mod_ups) = crate::input::keyboard::modifier_hold_inputs(modifiers);
         let mut sent_ok = true;
+        let mut button_release_uncertain = false;
+        let mut modifier_press_failure = None;
         if !mod_downs.is_empty() {
             let sent = SendInput(&mod_downs, std::mem::size_of::<INPUT>() as i32);
-            sent_ok = sent as usize == mod_downs.len();
+            if sent as usize != mod_downs.len() {
+                // Do not click with a partially applied chord. Release exactly
+                // the modifier keys still held by the inserted prefix, then
+                // surface the failure after cursor restoration below.
+                let (cleanup_sent, cleanup_total) =
+                    crate::input::keyboard::cleanup_partial_key_input(
+                        &mod_downs[..sent as usize],
+                    );
+                modifier_press_failure = Some((
+                    sent as usize,
+                    mod_downs.len(),
+                    cleanup_sent,
+                    cleanup_total,
+                ));
+                sent_ok = false;
+            }
             sleep(Duration::from_millis(5));
         }
 
@@ -704,6 +749,14 @@ fn send_click_synthesized_mods_impl(
                 sleep(Duration::from_millis(20));
                 let u_sent = SendInput(&[up_input], std::mem::size_of::<INPUT>() as i32);
                 if u_sent != 1 {
+                    // The single-record down event is known to have inserted
+                    // before this point, so retry the release once. A duplicate
+                    // button-up is harmless if the first actually landed despite
+                    // the short read.
+                    let retried = SendInput(&[up_input], std::mem::size_of::<INPUT>() as i32) == 1;
+                    if !retried {
+                        button_release_uncertain = true;
+                    }
                     sent_ok = false;
                     break;
                 }
@@ -711,6 +764,15 @@ fn send_click_synthesized_mods_impl(
                 let events = [move_input, down_input, up_input];
                 let sent = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
                 if sent as usize != events.len() {
+                    if inserted_prefix_mouse_button_down(&events, sent as usize, down_flag, up_flag)
+                    {
+                        let released = SendInput(&[up_input], std::mem::size_of::<INPUT>() as i32)
+                            == 1
+                            || SendInput(&[up_input], std::mem::size_of::<INPUT>() as i32) == 1;
+                        if !released {
+                            button_release_uncertain = true;
+                        }
+                    }
                     sent_ok = false;
                     break;
                 }
@@ -721,12 +783,16 @@ fn send_click_synthesized_mods_impl(
         }
 
         // Release any held modifiers (reverse order) before restoring z-order.
-        if !mod_ups.is_empty() {
+        let mut modifiers_release_uncertain = false;
+        if !mod_ups.is_empty() && modifier_press_failure.is_none() {
             let released = SendInput(&mod_ups, std::mem::size_of::<INPUT>() as i32);
             if released as usize != mod_ups.len() {
                 // A second release attempt is safe and reduces the chance of a
                 // partially inserted chord leaving system modifier state held.
-                let _ = SendInput(&mod_ups, std::mem::size_of::<INPUT>() as i32);
+                let retried = SendInput(&mod_ups, std::mem::size_of::<INPUT>() as i32);
+                if retried as usize != mod_ups.len() {
+                    modifiers_release_uncertain = true;
+                }
                 sent_ok = false;
             }
         }
@@ -740,8 +806,13 @@ fn send_click_synthesized_mods_impl(
         } else {
             40
         }));
-        if mode == ClickMode::Window && prev_cursor_valid {
+        if (mode == ClickMode::Window || modifier_press_failure.is_some())
+            && prev_cursor_valid
+            && !button_release_uncertain
+        {
             // Restore our injected movement, but leave a later user/app move alone.
+            // Desktop clicks normally leave the cursor at the requested point,
+            // but a modifier-press failure means no click was sent at all.
             let mut current_cursor = POINT::default();
             if GetCursorPos(&mut current_cursor).is_ok()
                 && cursor_still_at_injected_click(current_cursor.x, current_cursor.y, sx, sy)
@@ -749,10 +820,41 @@ fn send_click_synthesized_mods_impl(
                 let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
             }
         }
+        if let Some((sent, total, cleanup_sent, cleanup_total)) = modifier_press_failure {
+            let cleanup_state = if cleanup_sent as usize == cleanup_total {
+                "all still-held modifier keys were released"
+            } else {
+                "modifier keys may still be held"
+            };
+            bail!(
+                "SendInput inserted only {sent} of {total} modifier-down events before the \
+                 click; no mouse click was sent. Best-effort cleanup inserted {cleanup_sent} \
+                 of {cleanup_total} key-up events; {cleanup_state}."
+            );
+        }
+        if button_release_uncertain || modifiers_release_uncertain {
+            let mut uncertainty = String::new();
+            if button_release_uncertain {
+                uncertainty.push_str(
+                    "the mouse-button release was not inserted after a retry; the button may \
+                     still be held at the click point, so no cursor restoration was attempted",
+                );
+            }
+            if modifiers_release_uncertain {
+                if !uncertainty.is_empty() {
+                    uncertainty.push_str("; ");
+                }
+                uncertainty.push_str(
+                    "the modifier key releases were not inserted after a retry; modifier keys \
+                     may still be held",
+                );
+            }
+            bail!("SendInput click cleanup failed: {uncertainty}.");
+        }
         if !sent_ok {
             bail!(
                 "SendInput inserted fewer modifier or mouse events than expected for the \
-                 foreground click."
+                 foreground click; any pressed mouse button and modifiers were released."
             );
         }
         let actual = GetForegroundWindow();
@@ -1377,6 +1479,86 @@ mod nc_hit_tests {
         assert_eq!(classify_nc_move_resize_hit(3), None); // HTSYSMENU (click, not drag-move)
         assert_eq!(classify_nc_move_resize_hit(-1), None); // HTERROR
         assert_eq!(classify_nc_move_resize_hit(18), None); // HTBORDER (non-resizable edge)
+    }
+}
+
+#[cfg(test)]
+mod click_partial_input_tests {
+    use super::*;
+
+    fn mouse_input(flags: MOUSE_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn inserted_prefix_tracks_button_down_until_matching_up() {
+        let events = [
+            mouse_input(MOUSEEVENTF_MOVE),
+            mouse_input(MOUSEEVENTF_LEFTDOWN),
+            mouse_input(MOUSEEVENTF_LEFTUP),
+        ];
+        assert!(!inserted_prefix_mouse_button_down(
+            &events,
+            0,
+            MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP
+        ));
+        assert!(!inserted_prefix_mouse_button_down(
+            &events,
+            1,
+            MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP
+        ));
+        assert!(inserted_prefix_mouse_button_down(
+            &events,
+            2,
+            MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP
+        ));
+        assert!(!inserted_prefix_mouse_button_down(
+            &events,
+            3,
+            MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP
+        ));
+    }
+
+    #[test]
+    fn inserted_prefix_uses_the_requested_button_flags() {
+        let events = [
+            mouse_input(MOUSEEVENTF_RIGHTDOWN),
+            mouse_input(MOUSEEVENTF_RIGHTUP),
+        ];
+        assert!(inserted_prefix_mouse_button_down(
+            &events,
+            1,
+            MOUSEEVENTF_RIGHTDOWN,
+            MOUSEEVENTF_RIGHTUP
+        ));
+        assert!(!inserted_prefix_mouse_button_down(
+            &events,
+            1,
+            MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP
+        ));
+        assert!(!inserted_prefix_mouse_button_down(
+            &events,
+            2,
+            MOUSEEVENTF_RIGHTDOWN,
+            MOUSEEVENTF_RIGHTUP
+        ));
     }
 }
 

@@ -269,6 +269,76 @@ fn desktop_scope_windowless_click_lands_on_control() {
 
 #[test]
 #[ignore]
+fn desktop_scope_windowless_modified_right_click_releases_modifiers() {
+    run_desktop_fixture_case(
+        "right_click",
+        DriverRoute::WindowsSendInput,
+        |pid, wid, window_session, desktop_session, driver| {
+            let pre = snapshot(driver, window_session, pid, wid);
+            let (x, y) = element_center(&pre, "border-click-target");
+            let modified = driver.call(
+                "click",
+                serde_json::json!({
+                    "session": desktop_session, "scope": "desktop", "x": x, "y": y,
+                    "button": "right", "modifier": ["shift"]
+                }),
+            );
+            assert!(
+                !modified.is_error(),
+                "modified desktop right-click failed: {}",
+                modified.text()
+            );
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let state = snapshot(driver, window_session, pid, wid);
+                if state
+                    .tree_text()
+                    .contains("last_action=right_click modifiers=Shift right_clicks=1")
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "desktop Shift+right-click did not reach the WPF oracle with Shift held: {}",
+                    state.tree_text()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+
+            let plain = driver.call(
+                "click",
+                serde_json::json!({
+                    "session": desktop_session, "scope": "desktop", "x": x, "y": y,
+                    "button": "right"
+                }),
+            );
+            assert!(
+                !plain.is_error(),
+                "plain desktop right-click after the modified click failed: {}",
+                plain.text()
+            );
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let state = snapshot(driver, window_session, pid, wid);
+                if state
+                    .tree_text()
+                    .contains("last_action=right_click modifiers=None right_clicks=2")
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "plain desktop right-click still observed modifier state; Shift may be latched: {}",
+                    state.tree_text()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore]
 fn desktop_scope_windowless_scroll_lands_on_control() {
     run_desktop_fixture_case(
         "scroll",
