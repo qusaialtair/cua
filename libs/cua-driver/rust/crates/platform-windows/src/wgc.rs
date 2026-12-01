@@ -110,6 +110,16 @@ struct WgcSession {
     last_used: std::time::Instant,
 }
 
+impl Drop for WgcSession {
+    fn drop(&mut self) {
+        // Stop composition work deterministically rather than relying only on
+        // final COM refcount release. Close errors are ignored because the
+        // objects are already being torn down.
+        let _ = self._session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
 type WgcSessionKey = (u64, WgcDriverKind);
 
 struct WgcState {
@@ -196,25 +206,34 @@ fn invalidate_wgc_driver(state: &mut WgcState, kind: WgcDriverKind) {
 pub fn prewarm_hardware_device() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            let mut guard = wgc_state();
-            let state = guard.as_mut().expect("state initialized");
-            if state.interop_factory.is_none() {
-                state.interop_factory =
-                    windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+        let spawn = std::thread::Builder::new()
+            .name("cua-wgc-prewarm".to_owned())
+            .spawn(|| {
+                let mut guard = wgc_state();
+                let state = guard.as_mut().expect("state initialized");
+                if state.interop_factory.is_none() {
+                    state.interop_factory =
+                        windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>(
+                        )
                         .ok();
-            }
-            if state.hardware_device.is_none() {
-                match unsafe { create_wgc_device(WgcDriverKind::Hardware) } {
-                    Ok(device) => {
-                        state.hardware_device = Some(std::sync::Arc::new(device));
-                    }
-                    Err(error) => {
-                        tracing::debug!(%error, "hardware WGC startup prewarm unavailable");
+                }
+                // Do not cache a device when this Windows build cannot create
+                // capture items at all; the real path retries the factory and
+                // reports that actionable error instead.
+                if state.interop_factory.is_some() && state.hardware_device.is_none() {
+                    match unsafe { create_wgc_device(WgcDriverKind::Hardware) } {
+                        Ok(device) => {
+                            state.hardware_device = Some(std::sync::Arc::new(device));
+                        }
+                        Err(error) => {
+                            tracing::debug!(%error, "hardware WGC startup prewarm unavailable");
+                        }
                     }
                 }
-            }
-        });
+            });
+        if let Err(error) = spawn {
+            tracing::debug!(%error, "hardware WGC startup prewarm thread unavailable");
+        }
     });
 }
 
@@ -262,6 +281,80 @@ unsafe fn copy_frame_bgra(
     }
     d3d_context.Unmap(&staging, 0);
     Ok((bgra, width as u32, height as u32))
+}
+
+/// `TryGetNextFrame` reports an empty queue as a successful null frame, which
+/// windows-rs projects as `Error::empty()`/a success HRESULT. Any negative
+/// HRESULT is a real pool/device failure and must not be mistaken for "no new
+/// frame" — doing so could reuse stale pixels after GPU device removal.
+fn frame_pool_error_is_empty(error: &windows::core::Error) -> bool {
+    error.code().is_ok()
+}
+
+fn next_capture_frame(
+    pool: &Direct3D11CaptureFramePool,
+) -> windows::core::Result<Option<windows::Graphics::Capture::Direct3D11CaptureFrame>> {
+    match pool.TryGetNextFrame() {
+        Ok(frame) => Ok(Some(frame)),
+        Err(error) if frame_pool_error_is_empty(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Drain all queued frames and then wait long enough to cover the compositor
+/// latency race. Returns the newest frame, or None when no frame was produced.
+fn poll_newest_capture_frame(
+    pool: &Direct3D11CaptureFramePool,
+    wait_budget: Duration,
+) -> windows::core::Result<Option<windows::Graphics::Capture::Direct3D11CaptureFrame>> {
+    let mut newest = None;
+    while let Some(frame) = next_capture_frame(pool)? {
+        newest = Some(frame);
+    }
+
+    if newest.is_none() {
+        let deadline = std::time::Instant::now() + wait_budget;
+        while std::time::Instant::now() < deadline && newest.is_none() {
+            if let Some(frame) = next_capture_frame(pool)? {
+                newest = Some(frame);
+            } else {
+                std::thread::sleep(WGC_LATE_FRAME_POLL);
+            }
+        }
+    }
+    Ok(newest)
+}
+
+/// A removed/reset D3D11 device reports an error here until it is destroyed.
+/// Treat every error as removal/unusable; D3D11 documents S_OK for a live
+/// device and requires recreation after device removal.
+unsafe fn device_removed_error(device: &WgcDevice) -> Option<windows::core::Error> {
+    device.d3d_device.GetDeviceRemovedReason().err()
+}
+
+/// Return the shared device for one driver class, rebuilding it when Windows
+/// reports that the cached device was removed or reset.
+unsafe fn ensure_wgc_device(
+    state: &mut WgcState,
+    kind: WgcDriverKind,
+) -> Result<std::sync::Arc<WgcDevice>> {
+    let removed_reason = state
+        .device_slot(kind)
+        .as_ref()
+        .and_then(|device| device_removed_error(device));
+    if let Some(error) = removed_reason {
+        tracing::warn!(%error, ?kind, "shared WGC D3D11 device was removed; rebuilding it");
+        invalidate_wgc_driver(state, kind);
+    }
+
+    if state.device_slot(kind).is_none() {
+        *state.device_slot(kind) = Some(std::sync::Arc::new(create_wgc_device(kind)?));
+    }
+    Ok(state
+        .device_slot(kind)
+        .as_ref()
+        .expect("device initialized")
+        .clone())
 }
 
 /// Build the reusable D3D11/WinRT device objects for one driver class.
@@ -338,14 +431,7 @@ unsafe fn create_wgc_session(
         );
     }
 
-    if state.device_slot(kind).is_none() {
-        *state.device_slot(kind) = Some(std::sync::Arc::new(create_wgc_device(kind)?));
-    }
-    let device = state
-        .device_slot(kind)
-        .as_ref()
-        .expect("device initialized")
-        .clone();
+    let device = ensure_wgc_device(state, kind)?;
 
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         &device.direct3d_device,
@@ -389,6 +475,18 @@ unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>
     let state = guard.as_mut().expect("state initialized");
     evict_wgc_sessions(&mut state.sessions);
 
+    // A warm session must never answer from a removed/reset device. Rebuild the
+    // whole driver class immediately; device creation is rare here, while stale
+    // capture evidence would be a correctness failure.
+    let removed_reason = state
+        .sessions
+        .get(&key)
+        .and_then(|existing| device_removed_error(&existing.device));
+    if let Some(error) = removed_reason {
+        tracing::warn!(%error, ?kind, "WGC capture device was removed; rebuilding capture state");
+        invalidate_wgc_driver(state, kind);
+    }
+
     // Drop sessions whose window died or resized (item size no longer matches).
     if let Some(existing) = state.sessions.get(&key) {
         let valid_window = IsWindow(Some(hwnd)).as_bool() && !IsIconic(hwnd).as_bool();
@@ -406,16 +504,16 @@ unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>
         state.sessions.insert(key, session);
     }
 
-    let session = state.sessions.get_mut(&key).expect("session present");
-    session.last_used = std::time::Instant::now();
+    state
+        .sessions
+        .get_mut(&key)
+        .expect("session present")
+        .last_used = std::time::Instant::now();
 
-    // Drain every queued frame; the last one is the newest.
-    let mut newest = None;
-    while let Ok(frame) = session.pool.TryGetNextFrame() {
-        newest = Some(frame);
-    }
-
-    if newest.is_none() {
+    // Poll through a short-lived immutable borrow so a real pool/device error
+    // can invalidate the driver-class state before propagating.
+    let newest_result = {
+        let session = state.sessions.get(&key).expect("session present");
         // Nothing queued. First capture on this session waits the full
         // deadline (initial frame always arrives for a rendered window);
         // warm sessions wait only the compositor-race window before the
@@ -425,18 +523,21 @@ unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>
         } else {
             WGC_FIRST_FRAME_DEADLINE
         };
-        let deadline = std::time::Instant::now() + wait_budget;
-        while std::time::Instant::now() < deadline && newest.is_none() {
-            if let Ok(frame) = session.pool.TryGetNextFrame() {
-                newest = Some(frame);
-            } else {
-                std::thread::sleep(WGC_LATE_FRAME_POLL);
-            }
+        poll_newest_capture_frame(&session.pool, wait_budget)
+    };
+    let newest = match newest_result {
+        Ok(newest) => newest,
+        Err(error) => {
+            invalidate_wgc_driver(state, kind);
+            return Err(error).context(
+                "Direct3D11CaptureFramePool::TryGetNextFrame failed; invalidated this WGC driver class",
+            );
         }
-    }
+    };
 
     match newest {
         Some(frame) => {
+            let session = state.sessions.get_mut(&key).expect("session present");
             match copy_frame_bgra(
                 &session.device.d3d_device,
                 &session.device.d3d_context,
@@ -456,8 +557,12 @@ unsafe fn wgc_capture_cached(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>
             }
         }
         None => {
-            if let Some(cached) = &session.last_bgra {
-                Ok(cached.clone())
+            let cached = state
+                .sessions
+                .get(&key)
+                .and_then(|session| session.last_bgra.clone());
+            if let Some(cached) = cached {
+                Ok(cached)
             } else {
                 state.sessions.remove(&key);
                 bail!(
@@ -495,4 +600,20 @@ unsafe fn wgc_capture_impl(hwnd: HWND, kind: WgcDriverKind) -> Result<(Vec<u8>, 
     }
 
     wgc_capture_cached(hwnd, kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_pool_error_is_empty;
+    use windows::core::{Error, HRESULT};
+    use windows::Win32::Foundation::{E_FAIL, E_POINTER};
+
+    #[test]
+    fn empty_wgc_frame_queue_is_distinguished_from_pool_failure() {
+        assert!(frame_pool_error_is_empty(&Error::empty()));
+        assert!(frame_pool_error_is_empty(&Error::from_hresult(HRESULT(0))));
+        for code in [E_FAIL, E_POINTER] {
+            assert!(!frame_pool_error_is_empty(&Error::from_hresult(code)));
+        }
+    }
 }
