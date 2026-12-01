@@ -3,9 +3,9 @@
 
 //! Content-free product telemetry for Cua Driver.
 //!
-//! Routine telemetry is enabled by default, with precedence
-//! `environment override -> persisted preference -> enabled`. Disabling
-//! telemetry stops every request while retaining the local installation ID.
+//! Routine telemetry is disabled by default in this downstream-personal fork,
+//! with precedence `environment override -> shared/persisted preference -> disabled`.
+//! Disabling telemetry stops every request while retaining the local installation ID.
 //! Normal uninstall also retains telemetry state; `telemetry reset-id` and
 //! `uninstall --purge` are the explicit identity-erasure paths.
 //!
@@ -235,25 +235,25 @@ fn effective_enabled() -> (bool, &'static str) {
     if let Some(value) = parse_env_bool(cua_telemetry::config::ENV_TELEMETRY) {
         return (value, "environment_shared");
     }
-    if shared_config_disabled() {
-        return (false, "shared_config");
+    if let Some(value) = shared_config_enabled() {
+        return (value, "shared_config");
     }
     if let Some(value) = persisted_enabled() {
         return (value, "persisted");
     }
-    (true, "default")
+    (false, "default")
 }
 
-/// `[telemetry] enabled = "off"` in `$CUA_HOME/config.toml` (outside
-/// tests, `~/.cua/config.toml` when `CUA_HOME` is unset). Only an explicit
-/// off counts here; on is the driver's own default.
-fn shared_config_disabled() -> bool {
+/// `[telemetry] enabled = ...` in `$CUA_HOME/config.toml` (outside tests,
+/// `~/.cua/config.toml` when `CUA_HOME` is unset). An explicit shared value is
+/// user intent in either direction; absence remains privacy-preserving off.
+fn shared_config_enabled() -> Option<bool> {
     let home = if cfg!(test) {
         crate::env_vars::var_os("CUA_HOME").map(PathBuf::from)
     } else {
         cua_telemetry::config::cua_home(&cua_telemetry::config::process_env)
     };
-    home.is_some_and(|h| cua_telemetry::config::config_value(&h) == Some(false))
+    home.and_then(|h| cua_telemetry::config::config_value(&h))
 }
 
 pub fn status() -> TelemetryStatus {
@@ -1400,7 +1400,7 @@ pub fn ensure_first_run_registration() {
         return;
     }
     eprintln!(
-        "Cua Driver sends content-free product telemetry by default. Run `cua-driver telemetry disable` to stop it; `cua-driver telemetry status` shows the current setting."
+        "Cua Driver telemetry is opt-in in this fork. Run `cua-driver telemetry enable` only if you want content-free product telemetry; `cua-driver telemetry status` shows the current setting."
     );
     capture_install_locked(&home, &mut post_to_posthog);
 }
@@ -1421,7 +1421,7 @@ pub(crate) fn spawn_first_run_registration_worker() {
         return;
     }
     eprintln!(
-        "Cua Driver sends content-free product telemetry by default. Run `cua-driver telemetry disable` to stop it; `cua-driver telemetry status` shows the current setting."
+        "Cua Driver telemetry is opt-in in this fork. Run `cua-driver telemetry enable` only if you want content-free product telemetry; `cua-driver telemetry status` shows the current setting."
     );
     let Ok(executable) = std::env::current_exe() else {
         return;
@@ -2855,6 +2855,7 @@ mod tests {
     fn lifecycle_registration_is_single_writer_and_non_blocking_across_processes() {
         let _guard = env_lock();
         with_isolated_home(|root| {
+            set_enabled(true).unwrap();
             let mut winner = spawn_test_child("lifecycle-winner", root, 0);
             assert!(wait_for_path(
                 &root.join("winner-ready"),
@@ -2927,10 +2928,10 @@ mod tests {
     }
 
     #[test]
-    fn precedence_is_environment_then_persisted_then_default() {
+    fn precedence_is_environment_then_persisted_then_privacy_default() {
         let _guard = env_lock();
         with_isolated_home(|_| {
-            assert_eq!(effective_enabled(), (true, "default"));
+            assert_eq!(effective_enabled(), (false, "default"));
             set_enabled(false).unwrap();
             assert_eq!(effective_enabled(), (false, "persisted"));
             let mut env = Overrides::new();
@@ -2940,10 +2941,10 @@ mod tests {
     }
 
     #[test]
-    fn shared_cua_switches_turn_the_driver_off() {
+    fn shared_cua_switches_override_the_privacy_default() {
         let _guard = env_lock();
         with_isolated_home(|home| {
-            assert_eq!(effective_enabled(), (true, "default"));
+            assert_eq!(effective_enabled(), (false, "default"));
             let mut env = Overrides::new();
             env.set("DO_NOT_TRACK", "1")
                 .set(ENV_TELEMETRY_ENABLED, "true");
@@ -3072,6 +3073,7 @@ mod tests {
     fn lifecycle_markers_are_written_only_after_each_2xx() {
         let _guard = env_lock();
         with_isolated_home(|root| {
+            set_enabled(true).unwrap();
             let home = root.join(HOME_SUBDIRECTORY);
             let mut calls = 0;
             capture_install_until_posted(|_| {
@@ -3099,6 +3101,7 @@ mod tests {
     fn failed_lifecycle_delivery_defers_retries_without_marking_success() {
         let _guard = env_lock();
         with_isolated_home(|root| {
+            set_enabled(true).unwrap();
             let home = root.join(HOME_SUBDIRECTORY);
             let mut calls = 0;
             capture_install_until_posted(|_| {

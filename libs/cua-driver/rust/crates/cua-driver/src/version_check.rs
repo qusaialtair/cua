@@ -26,11 +26,11 @@
 //!   different build (the binary was replaced since), or when it is older than
 //!   the running version. Failed lookups are remembered for a few minutes so
 //!   the background banner does not retry on every launch.
-//! - **Opt-out at three layers.** Env var `CUA_DRIVER_RS_UPDATE_CHECK=false`
-//!   (single invocation), persisted config `update_check_enabled = false`
-//!   in `~/.cua-driver/config.json` (permanent), and an automatic skip when
-//!   `CARGO_PKG_VERSION` carries any pre-release suffix (source / dev
-//!   builds — there is no matching published release to recommend).
+//! - **Opt-in in this downstream-personal fork.** Env var
+//!   `CUA_DRIVER_RS_UPDATE_CHECK=true` (single invocation) or persisted
+//!   config `update_check_enabled = true` in `~/.cua-driver/config.json`
+//!   enables checks; explicit false values keep them off. Pre-release builds
+//!   always skip because there is no matching published release to recommend.
 //! - **Skip in machine-readable contexts.** Only the long-running
 //!   entry points call [`maybe_announce_update`]. `--version`,
 //!   `list-tools`, `describe`, `call`, `dump-docs`, etc. are routinely
@@ -542,24 +542,23 @@ fn format_banner(
 
 /// True when the update check should run on this invocation.
 ///
-/// Order of precedence (any one being "off" wins):
-/// 1. Env var `CUA_DRIVER_RS_UPDATE_CHECK` (falsy → off)
-/// 2. Persisted config `update_check_enabled` (false → off)
-/// 3. Built `CARGO_PKG_VERSION` is a pre-release (`-dev`, `-rc.1`, …) → off
+/// Pre-release builds never check. Otherwise this downstream-personal fork is
+/// privacy-preserving off by default; an explicit env/config opt-in turns the
+/// check on and an explicit opt-out keeps it off.
 fn is_enabled() -> bool {
-    if let Some(false) = parse_env_bool(ENV_UPDATE_CHECK) {
-        return false;
-    }
-    if let Some(false) = read_config_flag() {
-        return false;
-    }
     if is_prerelease(env!("CARGO_PKG_VERSION"))
         && crate::release_channel::ReleaseChannel::from_version(env!("CARGO_PKG_VERSION"))
             != Some(crate::release_channel::ReleaseChannel::Nightly)
     {
         return false;
     }
-    true
+    if let Some(value) = parse_env_bool(ENV_UPDATE_CHECK) {
+        return value;
+    }
+    if let Some(value) = read_config_flag() {
+        return value;
+    }
+    false
 }
 
 /// Read the `update_check_enabled` flag out of the same JSON config file
@@ -1445,16 +1444,15 @@ mod tests {
     }
 
     #[test]
-    fn config_flag_true_or_missing_leaves_check_on() {
+    fn config_flag_true_opts_in_and_missing_stays_off() {
         let mut env = Overrides::new();
         env.unset(ENV_UPDATE_CHECK);
 
         with_isolated_home(|home| {
-            // Case A: no config file at all → enabled.
-            // CARGO_PKG_VERSION is "0.1.3" (stable), env unset, no config file.
+            // Case A: no config file at all → privacy-preserving off.
             assert!(
-                is_enabled(),
-                "no config file + stable version + no env opt-out → enabled"
+                !is_enabled(),
+                "no config file + stable version + no env opt-in → disabled"
             );
 
             // Case B: config file present but flag = true → still enabled.
@@ -1467,7 +1465,7 @@ mod tests {
             .unwrap();
             assert!(
                 is_enabled(),
-                "explicit update_check_enabled=true must leave check on"
+                "explicit update_check_enabled=true must opt in"
             );
         });
     }
