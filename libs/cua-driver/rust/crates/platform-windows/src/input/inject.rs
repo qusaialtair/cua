@@ -161,6 +161,53 @@ pub(crate) unsafe fn force_foreground_assisted(target: HWND) -> (bool, bool) {
     (false, true)
 }
 
+/// Preserve the user's foreground after coordinate-routed background input.
+///
+/// Click activation for legacy windows promoted from pen/touch input is
+/// asynchronous: the target can become foreground tens of milliseconds after
+/// the injection call returns (measured on TkTopLevel). Call this while the
+/// target's `NoActivateGuard` is still armed so the no-activate style covers
+/// that asynchronous processing window. If activation nevertheless lands,
+/// restore the previous foreground only when the *target* won it; a different
+/// foreground owner means the user or another application intentionally took
+/// control and must not be overridden.
+unsafe fn settle_background_foreground(prev_fg: HWND, target: HWND) {
+    if prev_fg.0.is_null() {
+        return;
+    }
+    let target_root = {
+        let root = GetAncestor(target, GA_ROOT);
+        if root.0.is_null() { target } else { root }
+    };
+    if prev_fg == target_root {
+        return;
+    }
+    let target_owns_foreground = |current: HWND| {
+        if current.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(current, GA_ROOT);
+        let root = if root.0.is_null() { current } else { root };
+        root == target_root
+    };
+    let mut current = GetForegroundWindow();
+    if !target_owns_foreground(current) {
+        // The legacy pen→mouse promotion path applies activation after the
+        // injector returns. Sixty-five milliseconds covers the measured
+        // asynchronous activation window while keeping click latency bounded.
+        sleep(Duration::from_millis(65));
+        current = GetForegroundWindow();
+    }
+    if !target_owns_foreground(current) {
+        return;
+    }
+    let _ = force_foreground_assisted(prev_fg);
+    sleep(Duration::from_millis(12));
+    if target_owns_foreground(GetForegroundWindow()) {
+        let _ = force_foreground_assisted(prev_fg);
+    }
+}
+
 /// RAII guard that makes a specific target window **unable to become the
 /// foreground/active window** for the duration of an actuation, by adding the
 /// `WS_EX_NOACTIVATE` extended style to its top-level window.
@@ -388,23 +435,14 @@ pub fn inject_click_screen(
     // Remember who the user had in front so we can re-assert it below.
     let prev_fg = unsafe { GetForegroundWindow() };
     // Make the target non-activatable for the click so click-activation can't
-    // steal foreground. No z-order raise.
-    let result = {
-        let _noact = NoActivateGuard::arm(target_h);
-        // One synthetic device does all `count` taps (single/double/triple click).
-        pen_taps(sx, sy, barrel, count)
-    };
-    // `WS_EX_NOACTIVATE` is NOT categorical against a Chromium/Electron content
-    // window that calls `SetForegroundWindow(self)` from its (async) click
-    // handler. Re-assert the USER's foreground (this restores focus where the
-    // user left it — it never raises the target). Short settle + repeat to win
-    // the race against the async self-activation.
+    // steal foreground. Keep the guard alive through the asynchronous input-
+    // processing settle below; dropping it immediately after injection re-opens
+    // the activation race for legacy pen→mouse promotion.
+    let _noact = NoActivateGuard::arm(target_h);
+    // One synthetic device does all `count` taps (single/double/triple click).
+    let result = pen_taps(sx, sy, barrel, count);
     unsafe {
-        if result.is_ok() && !prev_fg.0.is_null() && prev_fg != target_h {
-            force_foreground_attached(prev_fg);
-            sleep(Duration::from_millis(12));
-            force_foreground_attached(prev_fg);
-        }
+        settle_background_foreground(prev_fg, target_h);
     }
     result
 }
@@ -935,16 +973,13 @@ pub fn inject_drag_path_screen(
             touch_drag_path(screen_path, steps)
         }
     };
-    // Chromium/GTK: pointer-aware, process injection in the background — hold
-    // non-activatable (no raise), inject, then re-assert the user's foreground.
-    let r = {
-        let _noact = NoActivateGuard::arm(target_h);
-        stroke(())
-    };
+    // Chromium/GTK/Tk: pointer-aware or pen-promoted input can process in the
+    // background. Keep the no-activate style armed through the asynchronous
+    // activation settle, then restore only if this target actually won foreground.
+    let _noact = NoActivateGuard::arm(target_h);
+    let r = stroke(());
     unsafe {
-        if !prev_fg.0.is_null() && prev_fg != target_h {
-            force_foreground_attached(prev_fg);
-        }
+        settle_background_foreground(prev_fg, target_h);
     }
     r
 }
