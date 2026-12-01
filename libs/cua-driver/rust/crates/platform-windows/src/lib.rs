@@ -93,6 +93,9 @@ pub mod browser_platform;
 #[cfg(target_os = "windows")]
 mod browser_authenticode;
 
+#[cfg(target_os = "windows")]
+mod process_command_line;
+
 // Pure isolated-browser selection decision; cfg-independent so its unit
 // tests run on any host.
 #[cfg(any(target_os = "windows", test))]

@@ -57,6 +57,8 @@ windows = { version = "0.61", features = [
     # Native Authenticode validation for isolated browser executables.
     "Win32_Security_Cryptography",
     "Win32_Security_WinTrust",
+    # Native same-architecture process command-line evidence.
+    "Wdk_System_Threading",
     # SaferCreateLevel / SaferComputeTokenFromLevel: derive the standard-user
     # token an elevated Driver uses to run isolated browsers.
     "Win32_Security_AppLocker",

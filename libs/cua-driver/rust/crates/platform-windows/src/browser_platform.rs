@@ -8,7 +8,6 @@ use std::ffi::c_void;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,7 +62,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, CREATE_NO_WINDOW,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
@@ -716,48 +715,23 @@ fn user_data_dir_from_command_line(
     }
 }
 
-fn system_powershell_path() -> Result<PathBuf, BrowserRefusal> {
-    Ok(system_directory_path()?.join("WindowsPowerShell\\v1.0\\powershell.exe"))
-}
-
 async fn browser_command_line(pid: u32) -> Result<String, BrowserRefusal> {
-    let powershell = system_powershell_path()?;
-    let script = format!(
-        "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' -ErrorAction Stop).CommandLine"
-    );
-    let output = tokio::process::Command::new(powershell)
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &script,
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .map_err(|error| {
-            BrowserRefusal::new(
-                BrowserRefusalCode::BrowserRouteUnavailable,
-                format!("could not inspect browser arguments: {error}"),
-            )
-        })?;
-    if !output.status.success() {
-        return Err(BrowserRefusal::new(
+    tokio::task::spawn_blocking(move || {
+        crate::process_command_line::native_process_command_line(pid)
+    })
+    .await
+    .map_err(|error| {
+        BrowserRefusal::new(
+            BrowserRefusalCode::BrowserRouteUnavailable,
+            format!("could not inspect browser arguments: {error}"),
+        )
+    })?
+    .map_err(|error| {
+        BrowserRefusal::new(
             BrowserRefusalCode::BrowserBindingStale,
-            format!("browser process {pid} arguments are unavailable"),
-        ));
-    }
-    let command_line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if command_line.is_empty() {
-        return Err(BrowserRefusal::new(
-            BrowserRefusalCode::BrowserBindingStale,
-            format!("browser process {pid} has no command line"),
-        ));
-    }
-    Ok(command_line)
+            format!("browser process {pid} arguments are unavailable: {error}"),
+        )
+    })
 }
 
 async fn active_port_endpoint(
