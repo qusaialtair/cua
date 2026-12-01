@@ -54,9 +54,9 @@ use windows::Win32::UI::Input::Pointer::{
 };
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsWindow, LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, PT_PEN,
-    PT_TOUCH, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, LSFW_LOCK, LSFW_UNLOCK,
+    LockSetForegroundWindow, PT_PEN, PT_TOUCH, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, WS_EX_NOACTIVATE,
     WindowFromPoint,
 };
 
@@ -426,9 +426,10 @@ pub fn inject_click_screen(
     // agent opts into). Instead bail — the caller surfaces `background_unavailable`
     // and the agent escalates to `delivery_mode:"foreground"`.
     if unsafe { !target_visible_at_point(target_h, sx, sy) } {
+        let occluder = unsafe { occluder_description_at_point(target_h, sx, sy) };
         bail!(
             "background coordinate injection cannot reach this target at ({sx},{sy}) \
-             — it is occluded by another window (raising it would break the \
+             — it is occluded by another window ({occluder}; raising it would break the \
              no-foreground contract). Escalate to delivery_mode:\"foreground\"."
         );
     }
@@ -461,6 +462,48 @@ pub(crate) unsafe fn target_visible_at_point(target: HWND, sx: i32, sy: i32) -> 
     let top_root = GetAncestor(top, GA_ROOT);
     let target_root = GetAncestor(target, GA_ROOT);
     !top_root.0.is_null() && top_root == target_root
+}
+
+fn compact_window_title(raw: &str) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_CHARS: usize = 80;
+    if compact.chars().count() <= MAX_CHARS {
+        compact
+    } else {
+        let mut out = compact.chars().take(MAX_CHARS).collect::<String>();
+        out.push('…');
+        out
+    }
+}
+
+/// Human/actionable identity of the root window that currently wins the hit
+/// test at a refused coordinate. This deliberately stays inside the existing
+/// `cause` string: `background_occluded` responses already carry `cause` in
+/// structured output, so agents can decide whether to move/close the occluder
+/// or explicitly choose foreground delivery without parsing prose heuristically.
+unsafe fn occluder_description_at_point(target: HWND, sx: i32, sy: i32) -> String {
+    let top = WindowFromPoint(POINT { x: sx, y: sy });
+    if top.0.is_null() {
+        return "no window is hit-testable at that point".to_owned();
+    }
+    let top_root = GetAncestor(top, GA_ROOT);
+    let target_root = GetAncestor(target, GA_ROOT);
+    if !top_root.0.is_null() && top_root == target_root {
+        return "hit test now reaches the target; visibility changed during preflight".to_owned();
+    }
+    let root = if top_root.0.is_null() { top } else { top_root };
+    let mut pid = 0u32;
+    let _ = GetWindowThreadProcessId(root, Some(&mut pid));
+    let mut class_buf = [0u16; 128];
+    let class_len = GetClassNameW(root, &mut class_buf).max(0) as usize;
+    let class = String::from_utf16_lossy(&class_buf[..class_len]);
+    let mut title_buf = [0u16; 256];
+    let title_len = GetWindowTextW(root, &mut title_buf).max(0) as usize;
+    let title = compact_window_title(&String::from_utf16_lossy(&title_buf[..title_len]));
+    format!(
+        "occluder hwnd=0x{:x} pid={pid} class='{class}' title='{title}'",
+        root.0 as usize
+    )
 }
 
 /// True when screen point `(x, y)` lies within `hwnd`'s window rectangle.
@@ -958,9 +1001,10 @@ pub fn inject_drag_path_screen(
     // Coordinate-routed touch/pen lands on the topmost VISIBLE window at the
     // start point. If the target is occluded there, bail rather than raise it.
     if unsafe { !target_visible_at_point(target_h, sx0, sy0) } {
+        let occluder = unsafe { occluder_description_at_point(target_h, sx0, sy0) };
         bail!(
             "background drag cannot reach this target at the start point ({sx0},{sy0}) \
-             — it is occluded by another window. Escalate to delivery_mode:\"foreground\"."
+             — it is occluded by another window ({occluder}). Escalate to delivery_mode:\"foreground\"."
         );
     }
     let prev_fg = unsafe { GetForegroundWindow() };
@@ -987,6 +1031,15 @@ pub fn inject_drag_path_screen(
 #[cfg(test)]
 mod iconic_sentinel_tests {
     use super::*;
+
+    #[test]
+    fn compact_window_title_collapses_whitespace_and_bounds_length() {
+        assert_eq!(compact_window_title("  alpha\n beta\t gamma  "), "alpha beta gamma");
+        let long = "x".repeat(120);
+        let compact = compact_window_title(&long);
+        assert_eq!(compact.chars().count(), 81);
+        assert!(compact.ends_with('…'));
+    }
 
     /// The exact rect Win32 hands back for a minimized window, as documented on
     /// the capture-path guard in `capture.rs`.
