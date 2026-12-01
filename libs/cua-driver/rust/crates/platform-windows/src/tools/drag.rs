@@ -332,7 +332,7 @@ impl Tool for DragTool {
                           pen injection cannot carry live modifier-key state. When delivery_mode is omitted, \
                           allow_foreground_fallback:true permits this one call to use the foreground SendInput rung after \
                           the driver determines that no background route can deliver the stroke. \n                          Pass visual_verify:true to compare raw window captures before/after the drag and return bounded pixel and stroke-shape evidence in `visual_verification`.".into(),
-            input_schema: json!({"type":"object","anyOf":[{"required":["from_x","from_y","to_x","to_y"]},{"required":["path"]},{"required":["strokes"]}],"properties":{
+            input_schema: json!({"type":"object","properties":{
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "scope":{"type":"string","enum":["window","desktop"],"description":"Use desktop with no pid/window_id for screen-absolute coordinates."},
                 "pid":{"type":"integer","description":"Target process ID."},
@@ -1623,13 +1623,10 @@ mod drag_modifier_tests {
         assert_eq!(schema["properties"]["path"]["minItems"], 2);
         assert_eq!(schema["properties"]["path"]["maxItems"], 64);
         assert_eq!(schema["properties"]["visual_verify"]["type"], "boolean");
-        assert!(schema["anyOf"].as_array().is_some_and(|items| {
-            items.iter().any(|item| {
-                item["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|key| key == "path"))
-            })
-        }));
+        assert!(
+            schema.get("anyOf").is_none() && schema.get("oneOf").is_none() && schema.get("allOf").is_none(),
+            "top-level combinators are rejected by Bedrock; runtime normalization owns shape validation"
+        );
     }
 
     #[test]
@@ -1727,13 +1724,10 @@ mod drag_modifier_tests {
         assert_eq!(schema["properties"]["strokes"]["type"], "array");
         assert_eq!(schema["properties"]["strokes"]["minItems"], 1);
         assert_eq!(schema["properties"]["strokes"]["maxItems"], 16);
-        assert!(schema["anyOf"].as_array().is_some_and(|items| {
-            items.iter().any(|item| {
-                item["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|key| key == "strokes"))
-            })
-        }));
+        assert!(
+            schema.get("anyOf").is_none() && schema.get("oneOf").is_none() && schema.get("allOf").is_none(),
+            "top-level combinators are rejected by Bedrock; runtime normalization owns shape validation"
+        );
     }
 
     #[test]
