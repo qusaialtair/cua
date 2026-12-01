@@ -1211,6 +1211,24 @@ fn evaluate_visual_capture(
     }
 }
 
+fn visual_positive_changed(visual: &Value) -> bool {
+    visual
+        .get("changed_pixels")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        > 0
+}
+
+/// Positive evidence must persist across two post-action captures. Requiring
+/// persistence filters one-frame caret/focus noise, but intentionally does not
+/// require identical diff metrics: text carets, focus animation, and
+/// antialiasing can keep inconsequential pixels moving after the action's
+/// evidence is already visible. The returned metrics remain exact for the
+/// capture they describe.
+fn visual_persistent_positive(previous_positive: bool, visual: &Value) -> bool {
+    previous_positive && visual_positive_changed(visual)
+}
+
 fn visual_shape_complete(visual: &Value) -> bool {
     visual
         .get("shape_match")
@@ -1218,20 +1236,6 @@ fn visual_shape_complete(visual: &Value) -> bool {
             shape.get("coverage_permille").and_then(Value::as_u64) == Some(1000)
                 && shape.get("unexpected_changed_pixels").and_then(Value::as_u64) == Some(0)
         })
-}
-
-fn visual_stability_key(visual: &Value) -> Option<(u64, u64, u64, Value)> {
-    let changed_pixels = visual.get("changed_pixels").and_then(Value::as_u64)?;
-    let max_channel_delta = visual.get("max_channel_delta").and_then(Value::as_u64)?;
-    let mean_channel_delta = visual
-        .get("mean_channel_delta")
-        .and_then(Value::as_f64)?
-        .to_bits();
-    let bounds = visual
-        .get("changed_bounds")
-        .cloned()
-        .unwrap_or(Value::Null);
-    Some((changed_pixels, max_channel_delta, mean_channel_delta, bounds))
 }
 
 async fn capture_visual_image(
@@ -1273,10 +1277,14 @@ async fn wait_for_visual_target_input_idle(pid: u32, timeout_ms: u32) {
 }
 
 /// Capture the post-action frame without a fixed blind settle delay. A perfect
-/// shape match can return after the first capture. Otherwise poll for a stable
-/// positive diff, bounded at 500 ms because hotkeys and deferred commands can
-/// publish their visual effect after input returns. Unchanged evidence never exits early: a slow target may not have
-/// processed the input yet, so no-op evidence keeps the full bound.
+/// shape match can return after the first capture. Otherwise poll until a
+/// positive diff persists across two captures, bounded at 500 ms because
+/// hotkeys and deferred commands can publish their visual effect after input
+/// returns. Persistence is intentionally not exact pixel stability: caret
+/// blink, focus animation, and antialiasing can keep changing inconsequential
+/// pixels after the action's evidence is already visible. Unchanged evidence
+/// never exits early: a slow target may not have processed the input yet, so
+/// no-op evidence keeps the full bound.
 async fn adaptive_visual_verification(
     hwnd: u64,
     before: &cua_driver_core::image_utils::CapturedImage,
@@ -1288,27 +1296,23 @@ async fn adaptive_visual_verification(
 
     let started = tokio::time::Instant::now();
     let mut last_visual: Option<Value> = None;
-    let mut last_key: Option<(u64, u64, u64, Value)> = None;
+    let mut previous_positive = false;
     let mut last_capture_error: Option<String> = None;
 
     loop {
         match capture_visual_image(hwnd).await {
             Ok(after) => {
                 let visual = evaluate_visual_capture(before, &after, region, geometry);
-                let key = visual_stability_key(&visual);
-                let positive_changed = visual
-                    .get("changed_pixels")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    > 0;
-                let stable_positive = positive_changed && key.is_some() && key == last_key;
-                if visual_shape_complete(&visual) || stable_positive {
+                if visual_shape_complete(&visual)
+                    || visual_persistent_positive(previous_positive, &visual)
+                {
                     return visual;
                 }
-                last_key = key;
+                previous_positive = visual_positive_changed(&visual);
                 last_visual = Some(visual);
             }
             Err(error) => {
+                previous_positive = false;
                 last_capture_error = Some(error);
             }
         }
@@ -1485,7 +1489,7 @@ impl<T: Tool> Tool for VisualObservedActionTool<T> {
 mod drag_modifier_tests {
     use super::{
         allocate_stroke_budget, attach_visual, normalize_drag_args, visual_coordinate_points,
-        visual_shape_complete, visual_stability_key, DragTool,
+        visual_persistent_positive, visual_positive_changed, visual_shape_complete, DragTool,
     };
     use cua_driver_core::tool::Tool;
     use serde_json::json;
@@ -1504,18 +1508,14 @@ mod drag_modifier_tests {
     }
 
     #[test]
-    fn visual_stability_key_tracks_the_exact_diff_metrics() {
-        let visual = json!({
-            "changed_pixels": 7,
-            "max_channel_delta": 90,
-            "mean_channel_delta": 12.5,
-            "changed_bounds": {"left":1,"top":2,"right":3,"bottom":4}
-        });
-        assert_eq!(visual_stability_key(&visual), visual_stability_key(&visual));
-        let mut changed = visual.clone();
-        changed["mean_channel_delta"] = json!(12.5001);
-        assert_ne!(visual_stability_key(&visual), visual_stability_key(&changed));
-        assert_eq!(visual_stability_key(&json!({"effect":"unknown"})), None);
+    fn persistent_positive_completion_tolerates_inconsequential_metric_drift() {
+        let first = json!({"changed_pixels": 12, "mean_channel_delta": 3.0});
+        let shifted = json!({"changed_pixels": 18, "mean_channel_delta": 4.5});
+        let unchanged = json!({"changed_pixels": 0});
+        assert!(!visual_persistent_positive(false, &shifted));
+        assert!(visual_persistent_positive(true, &shifted));
+        assert!(!visual_persistent_positive(true, &unchanged));
+        assert!(visual_positive_changed(&first));
     }
 
     // A background drag posts mouse messages or injects pen input, neither of

@@ -600,15 +600,33 @@ pub fn diff_captured_images_region(
     let mut sum = 0u64;
     let mut max_delta = 0u8;
     let mut bounds = None::<[u32; 4]>;
+    let row_len = compared_width as usize * 4;
     for y in y1..y2 {
-        for x in x1..x2 {
-            let index = (y * before.width + x) as usize * 4;
-            let a = &before.rgba[index..index + 4];
-            let b = &after.rgba[index..index + 4];
-            let delta = (0..3)
-                .map(|channel| a[channel].abs_diff(b[channel]))
-                .max()
-                .unwrap_or(0);
+        let row_start = (y * before.width + x1) as usize * 4;
+        let row_end = row_start + row_len;
+        let before_row = &before.rgba[row_start..row_end];
+        let after_row = &after.rgba[row_start..row_end];
+        for (x_offset, (a, b)) in before_row
+            .chunks_exact(4)
+            .zip(after_row.chunks_exact(4))
+            .enumerate()
+        {
+            // Most compared pixels are unchanged. Skipping them before the
+            // per-channel delta work keeps full-window evidence cheap while
+            // preserving the exact metrics for every nonzero delta.
+            if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
+                continue;
+            }
+            let delta = a[0]
+                .abs_diff(b[0])
+                .max(a[1].abs_diff(b[1]))
+                .max(a[2].abs_diff(b[2]));
+            if delta == 0 {
+                // Alpha-only differences do not contribute to the color-channel
+                // metrics, matching the original pixel-by-pixel contract.
+                continue;
+            }
+            let x = x1 + x_offset as u32;
             sum += u64::from(delta);
             max_delta = max_delta.max(delta);
             if delta > threshold {
