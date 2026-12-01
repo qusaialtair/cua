@@ -1188,11 +1188,31 @@ fn send_drag_synthesized_impl(
         if !mod_downs.is_empty() {
             let sent = SendInput(&mod_downs, std::mem::size_of::<INPUT>() as i32);
             if sent as usize != mod_downs.len() {
-                let _ = release_modifiers();
+                // Do not drag with a partially applied chord. Release exactly
+                // the keys still held by the inserted prefix; if that bounded
+                // cleanup itself falls short, the full reverse-order key-up
+                // batch is a safe follow-up because key-ups are idempotent.
+                let (cleanup_sent, cleanup_total) =
+                    crate::input::keyboard::cleanup_partial_key_input(
+                        &mod_downs[..sent as usize],
+                    );
+                let modifiers_released =
+                    cleanup_sent as usize == cleanup_total || release_modifiers();
                 restore(true);
                 drop(noactivate);
+                if modifiers_released {
+                    bail!(
+                        "SendInput inserted {sent}/{} modifier key presses before the drag; no \
+                         mouse input was sent. Cleanup inserted {cleanup_sent} of \
+                         {cleanup_total} exact key-up events; any pressed modifiers were released.",
+                        mod_downs.len()
+                    );
+                }
                 bail!(
-                    "SendInput inserted {sent}/{} modifier key presses; no mouse input was sent",
+                    "SendInput inserted {sent}/{} modifier key presses before the drag; no \
+                     mouse input was sent. Cleanup inserted {cleanup_sent} of \
+                     {cleanup_total} exact key-up events and a follow-up release also failed; \
+                     modifier keys may still be held.",
                     mod_downs.len()
                 );
             }
@@ -1203,10 +1223,20 @@ fn send_drag_synthesized_impl(
         // immediately before the button goes down as well as before the batch:
         // activation and hit-testing can take long enough for Escape to be pressed.
         if physical_escape_is_down() {
-            let _ = release_modifiers();
+            let modifiers_released = release_modifiers();
             restore(true);
             drop(noactivate);
-            bail!("input_interrupted: the physical Escape key is held; no drag input was sent");
+            if modifiers_released {
+                bail!(
+                    "input_interrupted: the physical Escape key is held; no drag input was \
+                     sent and any pressed modifiers were released"
+                );
+            }
+            bail!(
+                "input_interrupted: the physical Escape key is held; no drag input was sent, \
+                 but modifier key releases were not inserted after a retry; modifier keys may \
+                 still be held"
+            );
         }
         let (nfx, nfy) = norm(sx_from, sy_from);
         let _ = SetCursorPos(sx_from, sy_from);
@@ -1217,11 +1247,20 @@ fn send_drag_synthesized_impl(
         let sent = SendInput(&prelude, std::mem::size_of::<INPUT>() as i32);
         if sent as usize != prelude.len() {
             // Records insert in order, so a short prelude never pressed the button.
-            let _ = release_modifiers();
+            let modifiers_released = release_modifiers();
             restore(true);
             drop(noactivate);
+            if modifiers_released {
+                bail!(
+                    "SendInput drag-prelude inserted {sent}/{} events; the button was not \
+                     pressed and any pressed modifiers were released",
+                    prelude.len()
+                );
+            }
             bail!(
-                "SendInput drag-prelude inserted {sent}/{} events",
+                "SendInput drag-prelude inserted {sent}/{} events; the button was not \
+                 pressed, but modifier key releases were not inserted after a retry; \
+                 modifier keys may still be held",
                 prelude.len()
             );
         }
@@ -1235,18 +1274,21 @@ fn send_drag_synthesized_impl(
         let mut moves_ok = true;
         let mut escape_interrupted = false;
         let mut cursor_at = (sx_from, sy_from);
+        let move_total = move_points.len();
+        let mut moves_inserted = 0usize;
         for &(x, y) in &move_points {
             if physical_escape_is_down() {
                 escape_interrupted = true;
                 break;
             }
             let (nx, ny) = norm(x, y);
-            cursor_at = (x, y);
             let mv = [make_input(nx, ny, MOUSEEVENTF_MOVE)];
             if SendInput(&mv, std::mem::size_of::<INPUT>() as i32) != 1 {
                 moves_ok = false;
                 break;
             }
+            moves_inserted += 1;
+            cursor_at = (x, y);
             if step_delay_ms > 0 {
                 sleep(Duration::from_millis(step_delay_ms));
             }
@@ -1300,12 +1342,16 @@ fn send_drag_synthesized_impl(
         }
         if escape_interrupted {
             bail!(
-                "input_interrupted: physical Escape stopped the drag; the button and modifiers \
-                 were released at the interruption point."
+                "input_interrupted: physical Escape stopped the drag after {moves_inserted} of \
+                 {move_total} move events; the button and modifiers were released at the \
+                 interruption point."
             );
         }
         if !moves_ok {
-            bail!("SendInput inserted fewer drag moves than expected; the button was released.");
+            bail!(
+                "SendInput inserted {moves_inserted} of {move_total} drag move events; the \
+                 button was released."
+            );
         }
     }
 
