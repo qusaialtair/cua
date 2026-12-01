@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::impl_::{
-    bitmap_to_screen, chromium_click_short_circuit, element_target_rect, overlay_sync_before_input,
+    bitmap_to_screen, element_target_rect, overlay_sync_before_input,
     pin_overlay_above, resolve_cursor_key,
     resolve_onscreen_point_with_scroll, restore_foreground_polling_best_effort, screenshot_scale,
     winui3_background_gesture, ToolState,
@@ -246,12 +246,6 @@ impl Tool for DoubleClickTool {
                     Err(e) => ToolResult::error(format!("Task error: {e}")),
                 };
             }
-            // Chromium/Electron silently drops PostMessage clicks (#1984) — route via SendInput.
-            if let Some(r) =
-                chromium_click_short_circuit(hwnd, cx, cy, 2, "left", pid, "double-click").await
-            {
-                return r;
-            }
             let result = tokio::task::spawn_blocking({
                 let admitted = admitted.clone();
                 move || -> anyhow::Result<String> {
@@ -375,12 +369,6 @@ impl Tool for DoubleClickTool {
                 };
             }
             let (xi, yi) = (px as i32, py as i32);
-            // Chromium/Electron silently drops PostMessage clicks (#1984) — route via SendInput.
-            if let Some(r) =
-                chromium_click_short_circuit(hwnd, sx_i, sy_i, 2, "left", pid, "double-click").await
-            {
-                return r;
-            }
             let result = tokio::task::spawn_blocking({
                 let admitted = admitted.clone();
                 move || {

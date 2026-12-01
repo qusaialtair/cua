@@ -507,68 +507,14 @@ pub fn has_chromium_descendant(hwnd: u64) -> bool {
     scan.found
 }
 
-/// Click at **screen** coordinates `(sx, sy)` via `SendInput` against the
-/// system input queue, briefly focusing `target` so the click lands there.
-///
-/// Why this exists alongside `post_click_screen`: PostMessage(WM_LBUTTONDOWN)
-/// to Chromium-based browsers' top-level frame HWND (or Chrome_RenderWidgetHostHWND
-/// descendant) doesn't fire DOM `onclick` / `mousedown` handlers. Chromium's
-/// input thread architecture requires events with `SendInput`-queue origin —
-/// the same constraint that broke modifier-state hotkey delivery (#1614/#1618)
-/// applies to coord clicks on Chromium content (#1623).
-///
-/// `SendInput` puts the synthetic mouse events on the **system input queue**,
-/// where Chromium's input filter accepts them. The trade-off is a brief
-/// foreground swap + visible cursor jump (mitigated by saving/restoring the
-/// previous foreground HWND and previous cursor position after the click).
-///
-/// UIAccess constraint: `SetForegroundWindow` is restricted from non-UIAccess
-/// processes when not driven by user input. The `cua-driver-uia` worker runs
-/// at UIAccess integrity precisely so this restriction is lifted; outside the
-/// worker, the foreground swap may silently fail and SendInput land on the
-/// wrong window. Callers should funnel Chromium coord clicks through the
-/// uia worker (the MCP proxy already prefers the uia pipe over the regular
-/// pipe when both are running).
-pub fn send_click_synthesized(
-    target: u64,
-    sx: i32,
-    sy: i32,
-    count: usize,
-    button: &str,
-) -> Result<()> {
-    send_click_synthesized_mods(target, sx, sy, count, button, &[])
-}
-
-/// Like [`send_click_synthesized`] but HOLDS the named modifier keys
-/// (cmd/shift/option/ctrl) for the duration of the click: modifier-down via
-/// SendInput before the click sequence, modifier-up after. Mirrors the macOS
-/// click `modifier` surface. Only this SendInput (foreground / desktop-scope)
-/// path can carry modifiers — the background UIA-Invoke and PostMessage paths
-/// have no keyboard state to hold them, so a `modifier` passed to a background
-/// pixel/element click is necessarily ignored on those rungs.
-pub fn send_click_synthesized_mods(
-    target: u64,
-    sx: i32,
-    sy: i32,
-    count: usize,
-    button: &str,
-    modifiers: &[&str],
-) -> Result<()> {
-    send_click_synthesized_mods_impl(
-        target,
-        sx,
-        sy,
-        count,
-        button,
-        modifiers,
-        ClickMode::NonActivating,
-    )
-}
-
 /// SendInput click for an explicit foreground request. Unlike the historical
 /// z-order-assisted path, this activates the target and does not add
 /// `WS_EX_NOACTIVATE`, so retained-mode frameworks such as WPF process the
 /// system-queue pointer event. The caller owns any later foreground restore.
+///
+/// This path intentionally uses the real system pointer and foreground transaction.
+/// It must never be substituted for strict-background input: background clicks use
+/// synthetic-pointer injection or refuse explicitly.
 pub fn send_click_synthesized_active_mods(
     target: u64,
     sx: i32,
@@ -594,7 +540,6 @@ pub fn send_click_synthesized_desktop_mods(
 
 #[derive(Clone, Copy, PartialEq)]
 enum ClickMode {
-    NonActivating,
     Window,
     Desktop,
 }
@@ -608,7 +553,6 @@ fn send_click_synthesized_mods_impl(
     modifiers: &[&str],
     mode: ClickMode,
 ) -> Result<()> {
-    let activate = matches!(mode, ClickMode::Window | ClickMode::Desktop);
     let target = HWND(target as *mut _);
     if target.0.is_null() {
         bail!("invalid target hwnd");
@@ -692,25 +636,12 @@ fn send_click_synthesized_mods_impl(
     };
 
     unsafe {
-        // Save previous foreground + cursor position so we can restore.
-        let prev_fg = GetForegroundWindow();
+        // Save the previous cursor position so explicit window delivery can restore
+        // only the movement injected by this call.
         let mut prev_cursor = POINT::default();
         let prev_cursor_valid = GetCursorPos(&mut prev_cursor).is_ok();
 
-        // Bring the target to the top of the VISIBLE z-order so the
-        // coordinate-routed SendInput mouse click lands on it — WITHOUT stealing
-        // focus. `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` is **lock-free**:
-        // it works from a non-UIAccess process even on a maxed foreground-lock
-        // (unlike `SetForegroundWindow`, which the lock denies), and sends no
-        // WM_ACTIVATE. `NoActivateGuard` then keeps the click itself from
-        // activating the target. This is the macOS-aligned "front → act →
-        // restore" for pointer input, done the one Windows way that doesn't
-        // need UIAccess — the technique the OG GTK path used. (Keyboard
-        // foreground still needs *real* focus; only pointer can be z-routed.)
-        // Capture whether the target was ALREADY always-on-top so we don't strip
-        // that state on restore — only demote below if WE promoted it.
-        let was_topmost = (GetWindowLongPtrW(target, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0 != 0;
-        if activate && !crate::input::force_foreground_assisted(target).0 {
+        if !crate::input::force_foreground_assisted(target).0 {
             let actual = GetForegroundWindow();
             bail!(
                 "foreground_unavailable: Windows did not activate exact target HWND {:?} \
@@ -719,30 +650,16 @@ fn send_click_synthesized_mods_impl(
                 actual.0
             );
         }
-        let foreground_target = if activate {
-            match crate::win32::capture_foreground_target(target.0 as usize as u64) {
-                Some(target) => Some(target),
-                None => bail!(
-                    "foreground_unavailable: exact target HWND {:?} disappeared before mouse \
-                     input could be sent",
-                    target.0
-                ),
-            }
-        } else {
-            None
+        let foreground_target = match crate::win32::capture_foreground_target(
+            target.0 as usize as u64,
+        ) {
+            Some(target) => Some(target),
+            None => bail!(
+                "foreground_unavailable: exact target HWND {:?} disappeared before mouse \
+                 input could be sent",
+                target.0
+            ),
         };
-        let noactivate = (!activate).then(|| crate::input::NoActivateGuard::arm(target));
-        if !activate {
-            let _ = SetWindowPos(
-                target,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-            );
-        }
 
         // Move the cursor so the OS hover state matches before the click; the
         // MOUSEEVENTF_MOVE input ensures Chromium's input filter sees a
@@ -823,33 +740,7 @@ fn send_click_synthesized_mods_impl(
         } else {
             40
         }));
-        if !was_topmost && !activate {
-            let _ = SetWindowPos(
-                target,
-                Some(HWND_NOTOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-            );
-        }
-        if !activate {
-            if !prev_fg.0.is_null() && prev_fg != target {
-                let _ = SetWindowPos(
-                    prev_fg,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                );
-            }
-            if prev_cursor_valid {
-                let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
-            }
-        } else if mode == ClickMode::Window && prev_cursor_valid {
+        if mode == ClickMode::Window && prev_cursor_valid {
             // Restore our injected movement, but leave a later user/app move alone.
             let mut current_cursor = POINT::default();
             if GetCursorPos(&mut current_cursor).is_ok()
@@ -858,27 +749,24 @@ fn send_click_synthesized_mods_impl(
                 let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
             }
         }
-        drop(noactivate);
         if !sent_ok {
             bail!(
                 "SendInput inserted fewer modifier or mouse events than expected for the \
                  foreground click."
             );
         }
-        if activate {
-            let actual = GetForegroundWindow();
-            if !crate::win32::foreground_after_click_matches(
-                foreground_target.expect("foreground target captured before input"),
-                actual.0 as usize as u64,
-            ) {
-                bail!(
-                    "foreground_unavailable: exact target HWND {:?} or a verified same-process \
-                     post-action window was not foreground after the click \
-                     (actual foreground HWND {:?})",
-                    target.0,
-                    actual.0
-                );
-            }
+        let actual = GetForegroundWindow();
+        if !crate::win32::foreground_after_click_matches(
+            foreground_target.expect("foreground target captured before input"),
+            actual.0 as usize as u64,
+        ) {
+            bail!(
+                "foreground_unavailable: exact target HWND {:?} or a verified same-process \
+                 post-action window was not foreground after the click \
+                 (actual foreground HWND {:?})",
+                target.0,
+                actual.0
+            );
         }
     }
 
