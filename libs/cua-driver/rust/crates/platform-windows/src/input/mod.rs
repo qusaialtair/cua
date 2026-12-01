@@ -100,7 +100,12 @@ unsafe fn process_integrity_rid(process: HANDLE) -> Option<u32> {
         let _ = CloseHandle(token);
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
+    // TOKEN_MANDATORY_LABEL starts with a pointer-sized SID_AND_ATTRIBUTES.
+    // A byte vector is only byte-aligned, and reading the label through it is
+    // undefined behavior on architectures/configurations where the compiler
+    // relies on natural alignment. Allocate machine-sized cells instead.
+    let cells = (needed as usize).div_ceil(size_of::<usize>());
+    let mut buf = vec![0usize; cells];
     let ok = GetTokenInformation(
         token,
         TokenIntegrityLevel,
@@ -128,6 +133,13 @@ unsafe fn process_integrity_rid(process: HANDLE) -> Option<u32> {
         return None;
     }
     Some(*rid_ptr)
+}
+
+/// Read the current process token's integrity RID through the same aligned
+/// native query used for UIPI policy. This stays entirely in-process and
+/// therefore cannot strand a shell child behind a diagnostic tool call.
+pub(crate) fn current_process_integrity_rid() -> Option<u32> {
+    unsafe { process_integrity_rid(GetCurrentProcess()) }
 }
 
 /// If posting messages from the current process to `hwnd` would be silently
@@ -175,5 +187,18 @@ pub fn post_message_blocked_by_uipi(hwnd: u64) -> Option<String> {
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod integrity_level_tests {
+    #[test]
+    fn current_process_integrity_rid_is_read_natively() {
+        let rid = super::current_process_integrity_rid()
+            .expect("the current test process token must expose an integrity level");
+        assert!(
+            matches!(rid, 0x0000 | 0x1000 | 0x2000 | 0x2100 | 0x3000 | 0x4000),
+            "unexpected integrity RID 0x{rid:04x}"
+        );
     }
 }
