@@ -15,9 +15,10 @@
 //! step with [`StepPacing::Batched`], and the platform adapters then shorten
 //! both waits (see [`BATCH_GLIDE_WAIT`] and [`BATCH_REPORT_WINDOW`]). The
 //! cursor keeps gliding and the window watch keeps running detached, so only
-//! the time the step is held up changes. A direct call keeps the full waits,
-//! and so does the last step of a `run_steps` batch, which reports what the
-//! batch left open.
+//! the time the step is held up changes. A direct call is capped only long
+//! enough for visual synchronization to be useful; the cosmetic glide keeps
+//! playing after the action proceeds. The last step of a `run_steps` batch uses
+//! that direct budget and reports what the batch left open.
 //!
 //! The marker is a task-local set by the batch executors. Callers cannot set it
 //! through arguments, and a daemon operator can turn the shortening off with
@@ -26,10 +27,15 @@
 use std::future::Future;
 use std::time::Duration;
 
-/// Daemon environment switch. `full` keeps the full cursor glide and the full
-/// window-change report for every step of a batch, as for a direct call. Any
-/// other value, or none, applies the batch pacing.
+/// Daemon environment switch. `full` keeps the direct-action cursor glide and
+/// window-change budgets for every step of a batch instead of shortening them.
+/// Any other value, or none, applies the batch pacing.
 pub const BATCH_PACING_ENV: &str = "CUA_DRIVER_BATCH_PACING";
+
+/// Longest a direct action waits for the agent cursor to arrive. The cursor is
+/// cosmetic rather than the input actuator, so a long cross-screen glide must
+/// not serialize computer-use actions; it keeps playing after this budget.
+pub const DIRECT_GLIDE_WAIT: Duration = Duration::from_millis(250);
 
 /// Longest a batched step waits for the agent cursor to arrive. The glide
 /// itself still plays to the end.
@@ -85,7 +91,7 @@ fn resolve(pacing: StepPacing, env: Option<&str>) -> StepPacing {
 /// of a direct call.
 pub fn glide_wait_limit(direct: Duration) -> Duration {
     match current() {
-        StepPacing::Single => direct,
+        StepPacing::Single => direct.min(DIRECT_GLIDE_WAIT),
         StepPacing::Batched => direct.min(BATCH_GLIDE_WAIT),
     }
 }
@@ -104,10 +110,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_direct_call_keeps_the_full_waits() {
+    async fn a_direct_call_caps_the_cosmetic_glide_but_keeps_observation() {
         assert_eq!(current(), StepPacing::Single);
         let direct = Duration::from_secs(8);
-        assert_eq!(glide_wait_limit(direct), direct);
+        assert_eq!(glide_wait_limit(direct), DIRECT_GLIDE_WAIT);
         assert_eq!(
             report_window(Duration::from_millis(300)),
             Duration::from_millis(300)

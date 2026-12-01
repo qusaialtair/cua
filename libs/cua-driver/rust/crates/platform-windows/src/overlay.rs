@@ -36,7 +36,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cua_driver_core::cursor_hook::{self, CursorHookEvent};
 
@@ -62,6 +62,28 @@ static RENDER: Mutex<Option<RenderMap>> = Mutex::new(None);
 // dispatching the actual UIA / PostMessage action.
 static ARRIVAL_TX: Mutex<Option<HashMap<CursorKey, tokio::sync::oneshot::Sender<()>>>> =
     Mutex::new(None);
+
+/// The longest a direct action waits for the cosmetic cursor glide. The glide
+/// keeps playing after the cap; a stalled overlay must never wedge input.
+/// Batched steps use the shorter shared batch-pacing cap instead.
+const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Wait for the cursor-arrival signal within the current step's pacing budget.
+/// Direct calls use the shared short visual-synchronization budget; `run_steps`
+/// and `run_script` steps use the still shorter batch pacing cap. The glide
+/// itself keeps playing after either budget. Returns whether arrival fired.
+async fn await_arrival(rx: tokio::sync::oneshot::Receiver<()>) -> bool {
+    let limit = cua_driver_core::step_pacing::glide_wait_limit(ARRIVAL_TIMEOUT);
+    match tokio::time::timeout(limit, rx).await {
+        Ok(_) => true,
+        Err(_) => {
+            if limit == ARRIVAL_TIMEOUT {
+                tracing::warn!("cursor overlay: no arrival within {limit:?}; continuing without it");
+            }
+            false
+        }
+    }
+}
 
 fn arrival_register(key: CursorKey, tx: tokio::sync::oneshot::Sender<()>) {
     let mut guard = ARRIVAL_TX.lock().unwrap();
@@ -522,7 +544,7 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
         },
     );
 
-    let _ = rx.await;
+    let _ = await_arrival(rx).await;
 }
 
 /// Spin up the overlay on a dedicated thread (STA for Win32 message loop).
@@ -1827,6 +1849,27 @@ mod tests {
         assert!(!draws_cursor(""));
         set_input_origin(human, InputOrigin::Agent);
         assert!(draws_cursor(human));
+    }
+
+    #[test]
+    fn a_batched_step_waits_for_the_glide_only_up_to_the_batch_cap() {
+        use cua_driver_core::step_pacing::{
+            glide_wait_limit, scope, StepPacing, BATCH_GLIDE_WAIT, DIRECT_GLIDE_WAIT,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime");
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let started = Instant::now();
+        let arrived = rt.block_on(scope(StepPacing::Batched, async {
+            assert_eq!(glide_wait_limit(ARRIVAL_TIMEOUT), BATCH_GLIDE_WAIT);
+            await_arrival(rx).await
+        }));
+        assert!(!arrived);
+        assert!(started.elapsed() >= BATCH_GLIDE_WAIT);
+        assert!(started.elapsed() < ARRIVAL_TIMEOUT / 4);
+        assert_eq!(glide_wait_limit(ARRIVAL_TIMEOUT), DIRECT_GLIDE_WAIT);
     }
 
     /// Adapter half of the shared surface-fit contract: a refit moves the

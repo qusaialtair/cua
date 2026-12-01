@@ -1729,7 +1729,9 @@ mod tests {
 
     #[test]
     fn a_batched_step_waits_for_the_glide_only_up_to_the_batch_cap() {
-        use cua_driver_core::step_pacing::{glide_wait_limit, scope, StepPacing, BATCH_GLIDE_WAIT};
+        use cua_driver_core::step_pacing::{
+            glide_wait_limit, scope, StepPacing, BATCH_GLIDE_WAIT, DIRECT_GLIDE_WAIT,
+        };
         let rt = runtime();
         // The sender stays alive and never fires: the glide is still playing.
         let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -1742,8 +1744,9 @@ mod tests {
         assert!(!arrived);
         assert!(started.elapsed() >= BATCH_GLIDE_WAIT);
         assert!(started.elapsed() < ARRIVAL_TIMEOUT / 4);
-        // A direct call keeps the full arrival limit.
-        assert_eq!(glide_wait_limit(ARRIVAL_TIMEOUT), ARRIVAL_TIMEOUT);
+        // A direct call is capped for visual synchronization without making
+        // the cosmetic glide the action's latency floor.
+        assert_eq!(glide_wait_limit(ARRIVAL_TIMEOUT), DIRECT_GLIDE_WAIT);
         // An arrival inside the cap is still seen.
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         tx.send(()).unwrap();
