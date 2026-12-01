@@ -1477,7 +1477,11 @@ export type ClickInput = {
     deliveryMode: InputDeliveryMode,
     session?: string,
     button?: ClickButton,
-    count?: number
+    count?: number,
+    /**
+     * Opt in to before/after pixel evidence on platforms that support it.
+     */
+    visualVerify?: boolean
 }
 
 /**
@@ -1506,7 +1510,8 @@ const FfiConverterTypeClickInput = (() => {
                 deliveryMode: FfiConverterTypeInputDeliveryMode.read(from),
                 session: FfiConverterOptionalString.read(from),
                 button: FfiConverterOptionalTypeClickButton.read(from),
-                count: FfiConverterOptionalUInt32.read(from)
+                count: FfiConverterOptionalUInt32.read(from),
+                visualVerify: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -1516,6 +1521,7 @@ const FfiConverterTypeClickInput = (() => {
             FfiConverterOptionalString.write(value.session, into);
             FfiConverterOptionalTypeClickButton.write(value.button, into);
             FfiConverterOptionalUInt32.write(value.count, into);
+            FfiConverterOptionalBoolean.write(value.visualVerify, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterTypeActionTarget.allocationSize(value.target) +
@@ -1523,7 +1529,8 @@ const FfiConverterTypeClickInput = (() => {
              FfiConverterTypeInputDeliveryMode.allocationSize(value.deliveryMode) +
              FfiConverterOptionalString.allocationSize(value.session) +
              FfiConverterOptionalTypeClickButton.allocationSize(value.button) +
-             FfiConverterOptionalUInt32.allocationSize(value.count);
+             FfiConverterOptionalUInt32.allocationSize(value.count) +
+             FfiConverterOptionalBoolean.allocationSize(value.visualVerify);
 
         }
     };
@@ -7364,11 +7371,11 @@ const FfiConverterOptionalFloat64 = new FfiConverterOptional(FfiConverterFloat64
 // FfiConverter for ClickButton | undefined
 const FfiConverterOptionalTypeClickButton = new FfiConverterOptional(FfiConverterTypeClickButton);
 
-// FfiConverter for Array<string>
-const FfiConverterSequenceString = new FfiConverterArray(FfiConverterString);
-
 // FfiConverter for boolean | undefined
 const FfiConverterOptionalBoolean = new FfiConverterOptional(FfiConverterBool);
+
+// FfiConverter for Array<string>
+const FfiConverterSequenceString = new FfiConverterArray(FfiConverterString);
 
 // FfiConverter for CursorEffectSetting | undefined
 const FfiConverterOptionalTypeCursorEffectSetting = new FfiConverterOptional(FfiConverterTypeCursorEffectSetting);

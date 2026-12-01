@@ -832,6 +832,9 @@ pub struct ClickInput {
     pub button: Option<ClickButton>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// Opt in to before/after pixel evidence on platforms that support it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual_verify: Option<bool>,
 }
 
 impl ClickInput {
@@ -869,6 +872,9 @@ struct ClickWireInput {
     #[serde(default)]
     #[schemars(schema_with = "click_count_schema")]
     count: Option<u32>,
+    /// Opt in to before/after pixel evidence on platforms that support it.
+    #[serde(default)]
+    visual_verify: Option<bool>,
 }
 
 fn present_click_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -897,6 +903,7 @@ impl TryFrom<ClickWireInput> for ClickInput {
             session: wire.session,
             button: wire.button,
             count: wire.count,
+            visual_verify: wire.visual_verify,
         };
         input.validate()?;
         Ok(input)
@@ -1204,6 +1211,7 @@ mod tests {
         assert!(schema["properties"].get("position").is_none());
         assert!(schema["properties"].get("capture_id").is_some());
         assert_eq!(schema["properties"]["capture_id"]["minLength"], 1);
+        assert_eq!(schema["properties"]["visual_verify"]["type"], "boolean");
         assert_eq!(
             schema["properties"]["element_token"]["pattern"],
             "^s[0-9a-f]{8}:[0-9]+$"
@@ -1243,6 +1251,7 @@ mod tests {
             session: None,
             button: None,
             count: None,
+            visual_verify: None,
         };
         assert!(input.validate().is_ok());
         input.position = ClickPosition::Coordinates {
