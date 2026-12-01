@@ -214,6 +214,8 @@ impl DriverRuntime {
                 "Cua Driver requires an interactive Windows user session: {reason}"
             )));
         }
+        #[cfg(target_os = "windows")]
+        platform_windows::wgc::prewarm_hardware_device();
         let authorization_registry = Arc::new(match options.authorization_ceiling.clone() {
             Some(ceiling) => SessionAuthorizationRegistry::with_ceiling(ceiling),
             None => SessionAuthorizationRegistry::process()
