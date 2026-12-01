@@ -135,46 +135,6 @@ impl Tool for PressKeyTool {
         // Swift requires window_id when element_index is supplied — ports the
         // same validation.
 
-        // px form: pixel-click to focus, then the key goes to the focused element.
-        // Reuses click's translation + delivery_mode; after it, deliver via the
-        // plain background post path (the focus-click already handled fronting if
-        // foreground), so skip the background_unavailable check + foreground swap
-        // below. Mirrors macOS press_key.
-        let px_focus = {
-            let px = args.get("x").and_then(|v| v.as_f64());
-            let py = args.get("y").and_then(|v| v.as_f64());
-            if let (Some(cx), Some(cy)) = (px, py) {
-                if elem_idx.is_some() {
-                    return ToolResult::error(
-                        "Pass either element_index/element_token (ax) or x,y (px) to press_key, not both.",
-                    );
-                }
-                let from_zoom = args
-                    .get("from_zoom")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if let Err(e) = focus_by_pixel(
-                    &self.state,
-                    pid,
-                    hwnd_opt,
-                    cx,
-                    cy,
-                    delivery.is_foreground(),
-                    args.opt_str("session"),
-                    args.opt_str("_session_id"),
-                    from_zoom,
-                    false,
-                )
-                .await
-                {
-                    return e;
-                }
-                true
-            } else {
-                false
-            }
-        };
-
         let hwnd = match hwnd_opt {
             Some(h) => h,
             None => {
@@ -215,6 +175,45 @@ impl Tool for PressKeyTool {
                 return crate::input::delivery::background_unavailable_error(hwnd, event_kind);
             }
         }
+
+        // px form: pixel-click to focus, then the key goes to the focused element.
+        // The drop classification above runs first so a strict-background refusal
+        // cannot leak the focus click. A fallback/foreground key still uses the
+        // system queue below; renderer focus alone does not make PostMessage safe.
+        let px_focus = {
+            let px = args.get("x").and_then(|v| v.as_f64());
+            let py = args.get("y").and_then(|v| v.as_f64());
+            if let (Some(cx), Some(cy)) = (px, py) {
+                if elem_idx.is_some() {
+                    return ToolResult::error(
+                        "Pass either element_index/element_token (ax) or x,y (px) to press_key, not both.",
+                    );
+                }
+                let from_zoom = args
+                    .get("from_zoom")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Err(e) = focus_by_pixel(
+                    &self.state,
+                    pid,
+                    hwnd_opt,
+                    cx,
+                    cy,
+                    delivery.is_foreground(),
+                    args.opt_str("session"),
+                    args.opt_str("_session_id"),
+                    from_zoom,
+                    false,
+                )
+                .await
+                {
+                    return e;
+                }
+                true
+            } else {
+                false
+            }
+        };
 
         // The px form's focus click already moved the cursor. Otherwise place
         // a named session's cursor so a keyboard-first session stays visible.
@@ -357,10 +356,10 @@ impl Tool for PressKeyTool {
             }
         }
         let key_display = key.clone();
-        // Foreground: send_key_synthesized takes the SetForegroundWindow path.
-        // Skipped when px-focus already fronted/clicked the target — the key then
-        // goes via the plain background post path below.
-        if !px_focus && use_foreground_delivery {
+        // Foreground/fallback: send_key_synthesized takes the SetForegroundWindow
+        // path. Renderer focus from a pixel click is not a substitute for system-
+        // queue key delivery on drop-prone targets.
+        if use_foreground_delivery {
             let focus_target = elem_idx.map(|idx| {
                 let point = admitted.as_ref().map(|element| element.center);
                 (idx, point)

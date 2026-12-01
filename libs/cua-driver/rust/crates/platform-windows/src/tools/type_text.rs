@@ -171,12 +171,72 @@ impl Tool for TypeTextTool {
                 Err(result) => return result,
             };
 
+        let _delay_ms = cua_driver_core::type_pacing::delay_from_args(&args);
+        let hwnd = match hwnd_opt {
+            Some(h) => h,
+            None => {
+                let windows = tokio::task::spawn_blocking({
+                    let admitted = admitted.clone();
+                    move || {
+                        let _admission = &admitted;
+                        crate::win32::list_windows(Some(pid))
+                    }
+                })
+                .await
+                .unwrap_or_default();
+                match windows.first() {
+                    Some(w) => w.hwnd,
+                    None => {
+                        return ToolResult::error(format!(
+                            "No windows found for pid {pid}. Provide window_id."
+                        ))
+                    }
+                }
+            }
+        };
+        // Native ConsoleHost can accept every synthesized Unicode event while
+        // dropping the text at the prompt (observed on Windows 11 ARM64).
+        // Classify terminal delivery before the foreground SendInput branch so
+        // an explicit foreground retry cannot bypass the hard refusal.
+        let mut foreground_fallback = false;
+        match crate::terminal::type_text_policy(hwnd, delivery.is_foreground()) {
+            crate::terminal::TypeTextPolicy::Unsupported => {
+                return crate::terminal::native_consolehost_type_text_error(hwnd);
+            }
+            crate::terminal::TypeTextPolicy::ForegroundRequired => {
+                if allow_foreground_fallback {
+                    foreground_fallback = true;
+                } else {
+                    return crate::input::delivery::background_unavailable_error(
+                        hwnd,
+                        EventKind::TextInput,
+                    );
+                }
+            }
+            crate::terminal::TypeTextPolicy::Supported => {}
+        }
+
+        // Refuse known background drops before the final WM_CHAR path. WPF is
+        // conditional: indexed text still has a working UIA ValuePattern route,
+        // while unindexed text would be posted to the top-level and disappear.
+        if delivery.is_background()
+            && (crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::TextInput)
+                || (elem_idx.is_none() && crate::input::delivery::is_wpf_target_window(hwnd)))
+        {
+            if allow_foreground_fallback {
+                foreground_fallback = true;
+            } else {
+                return crate::input::delivery::background_unavailable_error(
+                    hwnd,
+                    EventKind::TextInput,
+                );
+            }
+        }
         // ── px form: focus by pixel-click, then type into the focused element ──
-        // Pass x,y (no element_index or element_token) for an *element px action*: pixel-click the
-        // field to give the Chromium/Electron renderer the real keyboard focus the
-        // UIA/WM_CHAR path can't establish on its own, then fall through to the
-        // focused-window WM_CHAR path below (which lands once focused). Reuses
-        // ClickTool's exact coordinate translation + delivery_mode. Mirrors macOS.
+        // The terminal/drop classification above runs first so strict-background
+        // refusal cannot leak the focus click. The click may establish renderer
+        // focus, but fallback/foreground text still uses the system-queue route
+        // when the target cannot trust posted keyboard input.
         {
             let px = args.get("x").and_then(|v| v.as_f64());
             let py = args.get("y").and_then(|v| v.as_f64());
@@ -223,29 +283,6 @@ impl Tool for TypeTextTool {
             )),
             _ => None,
         };
-        let _delay_ms = cua_driver_core::type_pacing::delay_from_args(&args);
-        let hwnd = match hwnd_opt {
-            Some(h) => h,
-            None => {
-                let windows = tokio::task::spawn_blocking({
-                    let admitted = admitted.clone();
-                    move || {
-                        let _admission = &admitted;
-                        crate::win32::list_windows(Some(pid))
-                    }
-                })
-                .await
-                .unwrap_or_default();
-                match windows.first() {
-                    Some(w) => w.hwnd,
-                    None => {
-                        return ToolResult::error(format!(
-                            "No windows found for pid {pid}. Provide window_id."
-                        ))
-                    }
-                }
-            }
-        };
         if let Some(element) = admitted.as_ref() {
             let (cx, cy) = element.center;
             pin_overlay_above(&cursor_key, hwnd);
@@ -269,44 +306,6 @@ impl Tool for TypeTextTool {
         }
         let text_len = text.chars().count();
 
-        // Native ConsoleHost can accept every synthesized Unicode event while
-        // dropping the text at the prompt (observed on Windows 11 ARM64).
-        // Classify terminal delivery before the foreground SendInput branch so
-        // an explicit foreground retry cannot bypass the hard refusal.
-        let mut foreground_fallback = false;
-        match crate::terminal::type_text_policy(hwnd, delivery.is_foreground()) {
-            crate::terminal::TypeTextPolicy::Unsupported => {
-                return crate::terminal::native_consolehost_type_text_error(hwnd);
-            }
-            crate::terminal::TypeTextPolicy::ForegroundRequired => {
-                if allow_foreground_fallback {
-                    foreground_fallback = true;
-                } else {
-                    return crate::input::delivery::background_unavailable_error(
-                        hwnd,
-                        EventKind::TextInput,
-                    );
-                }
-            }
-            crate::terminal::TypeTextPolicy::Supported => {}
-        }
-
-        // Refuse known background drops before the final WM_CHAR path. WPF is
-        // conditional: indexed text still has a working UIA ValuePattern route,
-        // while unindexed text would be posted to the top-level and disappear.
-        if delivery.is_background()
-            && (crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::TextInput)
-                || (elem_idx.is_none() && crate::input::delivery::is_wpf_target_window(hwnd)))
-        {
-            if allow_foreground_fallback {
-                foreground_fallback = true;
-            } else {
-                return crate::input::delivery::background_unavailable_error(
-                    hwnd,
-                    EventKind::TextInput,
-                );
-            }
-        }
         // delivery_mode:"foreground" — explicit SendInput Unicode with a brief
         // foreground swap (send_text_synthesized), symmetric with press_key's
         // foreground path. This is the rung that lands on VCL/LibreOffice
