@@ -1272,8 +1272,8 @@ async fn wait_for_visual_target_input_idle(pid: u32, timeout_ms: u32) {
 
 /// Capture the post-action frame without a fixed blind settle delay. A perfect
 /// shape match can return after the first capture. Otherwise poll for a stable
-/// positive diff, bounded by the same 250 ms worst case as the previous fixed
-/// sleep. Unchanged evidence never exits early: a slow target may not have
+/// positive diff, bounded at 500 ms because hotkeys and deferred commands can
+/// publish their visual effect after input returns. Unchanged evidence never exits early: a slow target may not have
 /// processed the input yet, so no-op evidence keeps the full bound.
 async fn adaptive_visual_verification(
     hwnd: u64,
@@ -1281,7 +1281,7 @@ async fn adaptive_visual_verification(
     region: Option<[i32; 4]>,
     geometry: Option<&VisualDiffGeometry>,
 ) -> Value {
-    const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
+    const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
     let started = tokio::time::Instant::now();

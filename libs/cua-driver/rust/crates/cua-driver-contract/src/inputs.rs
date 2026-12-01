@@ -1157,6 +1157,9 @@ pub struct HotkeyInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_schema")]
     pub session: Option<String>,
+    /// Opt in to before/after pixel evidence on platforms that support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verify: Option<bool>,
 }
 
 impl ToolInput for HotkeyInput {
@@ -1238,6 +1241,10 @@ mod tests {
         );
         assert_eq!(
             PressKeyInput::input_schema()["properties"]["visual_verify"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            HotkeyInput::input_schema()["properties"]["visual_verify"]["type"],
             "boolean"
         );
         assert_eq!(

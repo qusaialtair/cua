@@ -126,6 +126,7 @@ impl Tool for HotkeyTool {
                     "y":{"type":"number","description":"Window-local screenshot-pixel Y (see x)."},
                     "window_id":{"type":"integer","description":"Explicit HWND when the pid owns multiple windows."},
                     "observe": super::observe::schema(),
+                    "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to compare raw full-window pixel captures before and after the hotkey and attach exact pixel-diff evidence as `visual_verification`. Evidence is not semantic confirmation."},
                     "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                     "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema()
                 },"additionalProperties":false
@@ -740,5 +741,16 @@ mod tests {
             xaml_foreground_after_completed_scan(false, DeliveryMode::BackgroundPreferred, true),
             Some("allow_foreground_fallback")
         );
+    }
+}
+
+
+#[cfg(test)]
+mod visual_verify_schema_tests {
+    use cua_driver_core::tool::Tool;
+    #[test]
+    fn hotkey_visual_verify_schema_is_advertised() {
+        let tool = super::HotkeyTool { state: super::ToolState::new(None) };
+        assert_eq!(tool.def().input_schema["properties"]["visual_verify"]["type"], "boolean");
     }
 }

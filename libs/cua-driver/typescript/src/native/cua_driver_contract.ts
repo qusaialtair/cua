@@ -3568,7 +3568,11 @@ export type HotkeyInput = {
      * For multi-call work, prefer a short public session label and repeat it on every call that
      * accepts it.
      */
-    session?: string
+    session?: string,
+    /**
+     * Opt in to before/after pixel evidence on platforms that support it.
+     */
+    visualVerify?: boolean
 }
 
 /**
@@ -3595,7 +3599,8 @@ const FfiConverterTypeHotkeyInput = (() => {
                 keys: FfiConverterSequenceString.read(from),
                 target: FfiConverterOptionalTypeActionTarget.read(from),
                 scope: FfiConverterOptionalTypeDesktopScope.read(from),
-                session: FfiConverterOptionalString.read(from)
+                session: FfiConverterOptionalString.read(from),
+                visualVerify: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -3603,12 +3608,14 @@ const FfiConverterTypeHotkeyInput = (() => {
             FfiConverterOptionalTypeActionTarget.write(value.target, into);
             FfiConverterOptionalTypeDesktopScope.write(value.scope, into);
             FfiConverterOptionalString.write(value.session, into);
+            FfiConverterOptionalBoolean.write(value.visualVerify, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterSequenceString.allocationSize(value.keys) +
              FfiConverterOptionalTypeActionTarget.allocationSize(value.target) +
              FfiConverterOptionalTypeDesktopScope.allocationSize(value.scope) +
-             FfiConverterOptionalString.allocationSize(value.session);
+             FfiConverterOptionalString.allocationSize(value.session) +
+             FfiConverterOptionalBoolean.allocationSize(value.visualVerify);
 
         }
     };

@@ -5076,17 +5076,18 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
 
 @dataclass
 class HotkeyInput:
-    def __init__(self, *, keys:typing.List[str], target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str]):
+    def __init__(self, *, keys:typing.List[str], target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], visual_verify:typing.Optional[bool]):
         self.keys = keys
         self.target = target
         self.scope = scope
         self.session = session
+        self.visual_verify = visual_verify
 
 
 
 
     def __str__(self):
-        return "HotkeyInput(keys={}, target={}, scope={}, session={})".format(self.keys, self.target, self.scope, self.session)
+        return "HotkeyInput(keys={}, target={}, scope={}, session={}, visual_verify={})".format(self.keys, self.target, self.scope, self.session, self.visual_verify)
     def __eq__(self, other):
         if self.keys != other.keys:
             return False
@@ -5095,6 +5096,8 @@ class HotkeyInput:
         if self.scope != other.scope:
             return False
         if self.session != other.session:
+            return False
+        if self.visual_verify != other.visual_verify:
             return False
         return True
 
@@ -5106,6 +5109,7 @@ class _UniffiFfiConverterTypeHotkeyInput(_UniffiConverterRustBuffer):
             target=_UniffiFfiConverterOptionalTypeActionTarget.read(buf),
             scope=_UniffiFfiConverterOptionalTypeDesktopScope.read(buf),
             session=_UniffiFfiConverterOptionalString.read(buf),
+            visual_verify=_UniffiFfiConverterOptionalBoolean.read(buf),
         )
 
     @staticmethod
@@ -5114,6 +5118,7 @@ class _UniffiFfiConverterTypeHotkeyInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeActionTarget.check_lower(value.target)
         _UniffiFfiConverterOptionalTypeDesktopScope.check_lower(value.scope)
         _UniffiFfiConverterOptionalString.check_lower(value.session)
+        _UniffiFfiConverterOptionalBoolean.check_lower(value.visual_verify)
 
     @staticmethod
     def write(value, buf):
@@ -5121,6 +5126,7 @@ class _UniffiFfiConverterTypeHotkeyInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeActionTarget.write(value.target, buf)
         _UniffiFfiConverterOptionalTypeDesktopScope.write(value.scope, buf)
         _UniffiFfiConverterOptionalString.write(value.session, buf)
+        _UniffiFfiConverterOptionalBoolean.write(value.visual_verify, buf)
 
 class _UniffiFfiConverterOptionalTypeInputDeliveryMode(_UniffiConverterRustBuffer):
     @classmethod
