@@ -8472,17 +8472,18 @@ class _UniffiFfiConverterTypeStatePredicate(_UniffiConverterRustBuffer):
 
 @dataclass
 class TypeTextInput:
-    def __init__(self, *, text:str, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str]):
+    def __init__(self, *, text:str, target:typing.Optional[ActionTarget], scope:typing.Optional[DesktopScope], session:typing.Optional[str], visual_verify:typing.Optional[bool]):
         self.text = text
         self.target = target
         self.scope = scope
         self.session = session
+        self.visual_verify = visual_verify
 
 
 
 
     def __str__(self):
-        return "TypeTextInput(text={}, target={}, scope={}, session={})".format(self.text, self.target, self.scope, self.session)
+        return "TypeTextInput(text={}, target={}, scope={}, session={}, visual_verify={})".format(self.text, self.target, self.scope, self.session, self.visual_verify)
     def __eq__(self, other):
         if self.text != other.text:
             return False
@@ -8491,6 +8492,8 @@ class TypeTextInput:
         if self.scope != other.scope:
             return False
         if self.session != other.session:
+            return False
+        if self.visual_verify != other.visual_verify:
             return False
         return True
 
@@ -8502,6 +8505,7 @@ class _UniffiFfiConverterTypeTypeTextInput(_UniffiConverterRustBuffer):
             target=_UniffiFfiConverterOptionalTypeActionTarget.read(buf),
             scope=_UniffiFfiConverterOptionalTypeDesktopScope.read(buf),
             session=_UniffiFfiConverterOptionalString.read(buf),
+            visual_verify=_UniffiFfiConverterOptionalBoolean.read(buf),
         )
 
     @staticmethod
@@ -8510,6 +8514,7 @@ class _UniffiFfiConverterTypeTypeTextInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeActionTarget.check_lower(value.target)
         _UniffiFfiConverterOptionalTypeDesktopScope.check_lower(value.scope)
         _UniffiFfiConverterOptionalString.check_lower(value.session)
+        _UniffiFfiConverterOptionalBoolean.check_lower(value.visual_verify)
 
     @staticmethod
     def write(value, buf):
@@ -8517,6 +8522,7 @@ class _UniffiFfiConverterTypeTypeTextInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeActionTarget.write(value.target, buf)
         _UniffiFfiConverterOptionalTypeDesktopScope.write(value.scope, buf)
         _UniffiFfiConverterOptionalString.write(value.session, buf)
+        _UniffiFfiConverterOptionalBoolean.write(value.visual_verify, buf)
 
 class _UniffiFfiConverterSequenceTypeStatePredicate(_UniffiConverterRustBuffer):
     @classmethod

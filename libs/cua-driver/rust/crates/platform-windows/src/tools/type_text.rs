@@ -83,6 +83,7 @@ impl Tool for TypeTextTool {
                     "y":{"type":"number","description":"Window-local screenshot-pixel Y of the field (see x)."},
                     "delay_ms":{"type":"integer","minimum":0,"maximum":200,"description":"Milliseconds between characters. Default 0 sends batched key events; a positive value sends one key per character with this pause."},
                     "observe": super::observe::schema(),
+                    "visual_verify":{"type":"boolean","default":false,"description":"Default false. Set true to compare raw full-window pixel captures before and after typing and attach exact pixel-diff evidence as `visual_verification`. Evidence is not semantic confirmation."},
                     "delivery_mode": crate::input::delivery::delivery_mode_schema(),
                     "allow_foreground_fallback": cua_driver_core::tool_schema::allow_foreground_fallback_schema()
                 },"additionalProperties":false
@@ -1161,5 +1162,17 @@ mod value_write_readback_tests {
             classify_value_write_readback(Some("unchanged"), "unchanged", "unchanged"),
             "pending"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod visual_verify_schema_tests {
+    use cua_driver_core::tool::Tool;
+
+    #[test]
+    fn type_text_visual_verify_schema_is_advertised() {
+        let tool = super::TypeTextTool { state: super::ToolState::new(None) };
+        assert_eq!(tool.def().input_schema["properties"]["visual_verify"]["type"], "boolean");
     }
 }

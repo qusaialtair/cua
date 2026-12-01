@@ -1410,12 +1410,12 @@ pub fn build_registry_with_provider(
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
-        ObservedActionTool::new(
+        VisualObservedActionTool::new(ObservedActionTool::new(
             TypeTextTool {
                 state: state.clone(),
             },
             state.clone(),
-        ),
+        )),
         &pid_window_candidates,
     ));
     r.register(pid_window_guarded(
