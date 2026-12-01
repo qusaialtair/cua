@@ -43,3 +43,36 @@ pub fn write_config_key(key: &str, value: serde_json::Value) -> Result<(), Strin
     std::fs::write(&path, body).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+pub const UPDATE_CHECK_ENABLED_KEY: &str = "update_check_enabled";
+
+/// JSON schema for the persisted automatic-update preference. In this
+/// downstream-personal fork automatic checks are opt-in; false or absent means
+/// no background update check.
+pub fn update_check_enabled_config_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "boolean",
+        "description": "Persistently enable or disable automatic update checks. Automatic checks are opt-in; false or absent leaves them off. Explicit `check-update` still works either way."
+    })
+}
+
+/// Validate the optional `update_check_enabled` field in a set_config call.
+pub fn update_check_enabled_arg(args: &serde_json::Value) -> Result<Option<bool>, String> {
+    let Some(value) = args.get(UPDATE_CHECK_ENABLED_KEY) else {
+        return Ok(None);
+    };
+    value
+        .as_bool()
+        .map(Some)
+        .ok_or_else(|| "update_check_enabled must be a boolean".to_owned())
+}
+
+/// Read the persisted automatic-update preference, when explicitly set.
+pub fn read_update_check_enabled() -> Option<bool> {
+    read_config_value(UPDATE_CHECK_ENABLED_KEY).and_then(|value| value.as_bool())
+}
+
+/// Persist the automatic-update preference without disturbing other keys.
+pub fn write_update_check_enabled(enabled: bool) -> Result<(), String> {
+    write_config_key(UPDATE_CHECK_ENABLED_KEY, serde_json::Value::Bool(enabled))
+}

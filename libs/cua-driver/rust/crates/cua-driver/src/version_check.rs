@@ -565,10 +565,15 @@ fn is_enabled() -> bool {
 /// the `cua-driver config set` subcommand writes to. Returns `None` when
 /// the file is missing, unreadable, or doesn't have the key.
 fn read_config_flag() -> Option<bool> {
+    // Resolve through the binary's own installation namespace rather than the
+    // platform crates' canonical helper: unit tests use thread-local
+    // environment overrides, and explicitly installed source builds use the
+    // separate `cua-driver-local` namespace.
     let path = crate::bundle::app_paths().config_file?;
     let raw = std::fs::read_to_string(&path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    json.get("update_check_enabled").and_then(|v| v.as_bool())
+    json.get(cua_driver_core::config_file::UPDATE_CHECK_ENABLED_KEY)
+        .and_then(|value| value.as_bool())
 }
 
 fn parse_env_bool(var: &str) -> Option<bool> {

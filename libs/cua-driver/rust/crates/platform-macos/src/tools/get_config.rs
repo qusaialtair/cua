@@ -77,6 +77,7 @@ impl Tool for GetConfigTool {
             // capture_mode is deprecated; capture_scope is retired from
             // persistent config. Actions select a target per call.
             "max_image_dimension": max_image_dimension,
+            "update_check_enabled": cua_driver_core::config_file::read_update_check_enabled().unwrap_or(false),
             "agent_cursor": {
                 "enabled": cursor_enabled,
             },

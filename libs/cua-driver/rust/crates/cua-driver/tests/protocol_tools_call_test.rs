@@ -245,6 +245,46 @@ fn get_config_and_check_permissions() {
         resp["result"]["structuredContent"]["max_image_dimension"], 1920,
         "get_config should reflect max_image_dimension change"
     );
+
+    // The automatic-update preference is persistent driver configuration too.
+    // It is opt-in in this fork, so prove both the true write and the false
+    // restoration rather than relying on a process-local environment override.
+    d.send(&serde_json::json!({
+        "jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"set_config","arguments":{"update_check_enabled": true}}
+    }));
+    let resp = d.recv();
+    assert!(
+        resp["error"].is_null() && !resp["result"]["isError"].as_bool().unwrap_or(false),
+        "set_config update_check_enabled=true failed: {resp:?}"
+    );
+    d.send(&serde_json::json!({
+        "jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"get_config","arguments":{}}
+    }));
+    let resp = d.recv();
+    assert_eq!(
+        resp["result"]["structuredContent"]["update_check_enabled"], true,
+        "get_config should reflect update_check_enabled=true"
+    );
+    d.send(&serde_json::json!({
+        "jsonrpc":"2.0","id":8,"method":"tools/call",
+        "params":{"name":"set_config","arguments":{"update_check_enabled": false}}
+    }));
+    let resp = d.recv();
+    assert!(
+        resp["error"].is_null() && !resp["result"]["isError"].as_bool().unwrap_or(false),
+        "set_config update_check_enabled=false failed: {resp:?}"
+    );
+    d.send(&serde_json::json!({
+        "jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"get_config","arguments":{}}
+    }));
+    let resp = d.recv();
+    assert_eq!(
+        resp["result"]["structuredContent"]["update_check_enabled"], false,
+        "get_config should reflect update_check_enabled=false"
+    );
 }
 
 /// Saved `get_window_state` walk defaults (#6345): `set_config` validates and

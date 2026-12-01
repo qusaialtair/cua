@@ -39,6 +39,7 @@ impl Tool for GetConfigTool {
             "platform": "linux",
             "capture_mode": cfg.capture_mode,
             "max_image_dimension": cfg.max_image_dimension,
+            "update_check_enabled": cua_driver_core::config_file::read_update_check_enabled().unwrap_or(false),
             "cursor": cursor_overlay::cursor_options::saved_config_json(),
             "get_window_state": cua_driver_core::walk_defaults::config_json(
                 super::get_window_state::WALK_LIMITS,

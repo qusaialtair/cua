@@ -50,6 +50,7 @@ impl Tool for SetConfigTool {
             input_schema: with_cursor_motion_config_properties(json!({"type":"object","properties":{
                 "capture_mode":{"type":"string","enum":["ax","vision"],"description":"DEPRECATED and ignored — get_window_state always returns both the UIA tree and a screenshot. Still accepted/persisted for back-compat but has no effect. (\"som\"/\"screenshot\" still decode as deprecated aliases.)"},
                 "max_image_dimension":{"type":"integer","description":"Max dimension for screenshot resizing (0 = no limit)."},
+                "update_check_enabled": cua_driver_core::config_file::update_check_enabled_config_schema(),
                 "fast_path": cua_driver_core::fast_path::wire::config_schema()
             },"additionalProperties":false})),
             read_only: false, destructive: false, idempotent: true, open_world: false,
@@ -72,6 +73,10 @@ impl Tool for SetConfigTool {
         ) {
             return ToolResult::error(message);
         }
+        let update_check_enabled = match cua_driver_core::config_file::update_check_enabled_arg(&args) {
+            Ok(value) => value,
+            Err(message) => return ToolResult::error(message),
+        };
         let motion_keys = match cursor_overlay::motion_defaults::apply_config_args(&args) {
             Ok(keys) => keys,
             Err(message) => return ToolResult::error(message),
@@ -121,6 +126,12 @@ impl Tool for SetConfigTool {
             Ok(None) => {}
             Err(message) => return ToolResult::error(message),
         }
+        if let Some(enabled) = update_check_enabled {
+            if let Err(message) = cua_driver_core::config_file::write_update_check_enabled(enabled) {
+                return ToolResult::error(format!("failed to persist update_check_enabled: {message}"));
+            }
+            applied = true;
+        }
         if !applied {
             return ToolResult::error("set_config did not contain a known field.");
         }
@@ -140,6 +151,7 @@ impl Tool for SetConfigTool {
             "platform":            "windows",
             "capture_mode":        cfg.capture_mode,
             "max_image_dimension": cfg.max_image_dimension,
+            "update_check_enabled": cua_driver_core::config_file::read_update_check_enabled().unwrap_or(false),
             "get_window_state":    cua_driver_core::walk_defaults::config_json(super::get_window_state::WALK_LIMITS),
             "agent_cursor":        { "enabled": cursor_enabled },
             "fast_path":           cua_driver_core::fast_path::wire::config_value(),

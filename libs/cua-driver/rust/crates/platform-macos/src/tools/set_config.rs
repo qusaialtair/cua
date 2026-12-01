@@ -68,7 +68,8 @@ fn def() -> &'static ToolDef {
                 "max_image_dimension": {
                     "type": "integer",
                     "description": "Max dimension for screenshot resizing (0 = no limit)."
-                }
+                },
+                "update_check_enabled": cua_driver_core::config_file::update_check_enabled_config_schema()
             },
             "additionalProperties": false
         })),
@@ -112,6 +113,15 @@ impl Tool for SetConfigTool {
             super::get_window_state::WALK_LIMITS,
         ) {
             return ToolResult::error(message);
+        }
+        let update_check_enabled = match cua_driver_core::config_file::update_check_enabled_arg(&args) {
+            Ok(value) => value,
+            Err(message) => return ToolResult::error(message),
+        };
+        if let Some(enabled) = update_check_enabled {
+            if let Err(message) = cua_driver_core::config_file::write_update_check_enabled(enabled) {
+                return ToolResult::error(format!("failed to persist update_check_enabled: {message}"));
+            }
         }
         let motion_keys = match cursor_overlay::motion_defaults::apply_config_args(&args) {
             Ok(keys) => keys,
@@ -188,6 +198,9 @@ impl Tool for SetConfigTool {
                 mode.as_str()
             ));
         }
+        if update_check_enabled.is_some() {
+            note.push_str(" — saved update_check_enabled (driver-wide persisted preference)");
+        }
         for key in badge_key.into_iter().chain(option_keys).chain(walk_keys) {
             note.push_str(&format!(" — saved {key} (applies now)"));
         }
@@ -204,6 +217,7 @@ impl Tool for SetConfigTool {
             "version": env!("CARGO_PKG_VERSION"),
             "platform": "macos",
             "max_image_dimension": effective_dim,
+            "update_check_enabled": cua_driver_core::config_file::read_update_check_enabled().unwrap_or(false),
             "get_window_state": cua_driver_core::walk_defaults::config_json(
                 super::get_window_state::WALK_LIMITS,
             ),
