@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::impl_::{
     element_target_rect, focus_by_pixel, focus_cached_element_for_foreground,
-    overlay_glide_to_target, pin_overlay_above, position_keyboard_cursor, resolve_cursor_key,
+    overlay_sync_before_input, pin_overlay_above, position_keyboard_cursor, resolve_cursor_key,
     resolve_onscreen_point_with_scroll, ToolState,
 };
 
@@ -111,7 +111,7 @@ impl Tool for TypeTextTool {
                 Ok(hwnd) => hwnd,
                 Err(error) => return ToolResult::error(error.to_string()),
             };
-            position_keyboard_cursor(&self.state, &args, hwnd, None).await;
+            position_keyboard_cursor(&self.state, &args, hwnd, None, DeliveryMode::Foreground).await;
             let text_len = text.chars().count();
             if args.get("element_token").is_none()
                 && args.get("x").is_none()
@@ -249,11 +249,12 @@ impl Tool for TypeTextTool {
         if let Some(element) = admitted.as_ref() {
             let (cx, cy) = element.center;
             pin_overlay_above(&cursor_key, hwnd);
-            overlay_glide_to_target(
+            overlay_sync_before_input(
                 &cursor_key,
                 cx as f64,
                 cy as f64,
                 element_target_rect(Some(element), (0, 0)),
+                delivery,
             )
             .await;
             self.state
@@ -264,7 +265,7 @@ impl Tool for TypeTextTool {
         {
             // Untargeted text still gives a named session visible feedback:
             // its remembered position, or the window centre on the first action.
-            position_keyboard_cursor(&self.state, &args, hwnd, None).await;
+            position_keyboard_cursor(&self.state, &args, hwnd, None, delivery).await;
         }
         let text_len = text.chars().count();
 
@@ -424,11 +425,12 @@ impl Tool for TypeTextTool {
         // the focused-element path has no resolvable position to point at.
         if let Some(element) = admitted.as_ref() {
             let (cx, cy) = element.center;
-            overlay_glide_to_target(
+            overlay_sync_before_input(
                 &cursor_key,
                 cx as f64,
                 cy as f64,
                 element_target_rect(Some(element), (0, 0)),
+                delivery,
             )
             .await;
             crate::overlay::send_command(

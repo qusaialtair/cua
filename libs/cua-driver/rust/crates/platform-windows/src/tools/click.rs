@@ -14,8 +14,7 @@ use std::sync::Arc;
 
 use super::impl_::{
     bitmap_to_screen, element_target_rect, is_windowless_desktop_action, minimized_element_refusal,
-    overlay_glide_to, overlay_glide_to_target, overlay_start_glide_to, pin_overlay_above,
-    resolve_cursor_key,
+    overlay_glide_to, overlay_sync_before_input, pin_overlay_above, resolve_cursor_key,
     resolve_onscreen_point_with_scroll, restore_foreground_polling_best_effort, screenshot_scale,
     winui3_background_gesture, ToolState,
 };
@@ -604,11 +603,12 @@ impl Tool for ClickTool {
                     }
                 }
                 pin_overlay_above(&cursor_key, hwnd);
-                overlay_glide_to_target(
+                overlay_sync_before_input(
                     &cursor_key,
                     tx as f64,
                     ty as f64,
                     element_target_rect(admitted.as_ref(), (0, 0)),
+                    delivery,
                 )
                 .await;
                 crate::overlay::send_command(
@@ -680,11 +680,12 @@ impl Tool for ClickTool {
             // from an off-screen button.
             // Step 2: pin overlay to target window, then animate to screen coords.
             pin_overlay_above(&cursor_key, hwnd);
-            overlay_glide_to_target(
+            overlay_sync_before_input(
                 &cursor_key,
                 cx as f64,
                 cy as f64,
                 element_target_rect(admitted.as_ref(), (0, 0)),
+                delivery,
             )
             .await;
             // Step 3: click pulse + actual click.
@@ -1141,11 +1142,7 @@ impl Tool for ClickTool {
             let (sx_i, sy_i) = bitmap_to_screen(hwnd, px as i32, py as i32);
             let (sx, sy) = (sx_i as f64, sy_i as f64);
             pin_overlay_above(&cursor_key, hwnd);
-            if delivery.is_background() {
-                overlay_start_glide_to(&cursor_key, sx, sy);
-            } else {
-                overlay_glide_to(&cursor_key, sx, sy).await;
-            }
+            overlay_sync_before_input(&cursor_key, sx, sy, None, delivery).await;
             crate::overlay::send_command(
                 cursor_key.clone(),
                 cursor_overlay::OverlayCommand::ClickPulse { x: sx, y: sy },

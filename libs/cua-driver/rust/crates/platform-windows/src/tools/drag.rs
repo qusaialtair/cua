@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::impl_::{
-    bitmap_to_screen, overlay_glide_to, pin_overlay_above, resolve_cursor_key,
+    bitmap_to_screen, overlay_sync_before_input, pin_overlay_above, resolve_cursor_key,
     restore_foreground_polling_best_effort, screenshot_scale, winui3_background_gesture, ToolState,
 };
 
@@ -656,7 +656,8 @@ impl Tool for DragTool {
             let target = hwnd;
             let btn = button.clone();
             pin_overlay_above(&cursor_key, hwnd);
-            overlay_glide_to(&cursor_key, sx_from as f64, sy_from as f64).await;
+            overlay_sync_before_input(&cursor_key, sx_from as f64, sy_from as f64, None, delivery)
+                .await;
             crate::overlay::send_command(
                 cursor_key.clone(),
                 cursor_overlay::OverlayCommand::ClickPulse {
@@ -852,7 +853,8 @@ impl Tool for DragTool {
         // Move the agent cursor to the drag-start, show the press state, and
         // track the same interpolated step count and duration while the
         // posted-message drag runs.
-        overlay_glide_to(&cursor_key, sx_from as f64, sy_from as f64).await;
+        overlay_sync_before_input(&cursor_key, sx_from as f64, sy_from as f64, None, delivery)
+            .await;
         crate::overlay::send_command(
             cursor_key.clone(),
             cursor_overlay::OverlayCommand::ClickPulse {

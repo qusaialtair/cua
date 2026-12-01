@@ -170,7 +170,7 @@ impl Tool for HotkeyTool {
                 Ok(hwnd) => hwnd,
                 Err(error) => return ToolResult::error(error.to_string()),
             };
-            position_keyboard_cursor(&self.state, &args, hwnd, None).await;
+            position_keyboard_cursor(&self.state, &args, hwnd, None, DeliveryMode::Foreground).await;
             let key_display = full_keys.join("+");
             return match tokio::task::spawn_blocking(move || {
                 let modifiers: Vec<&str> = mods.iter().map(String::as_str).collect();
@@ -319,7 +319,7 @@ impl Tool for HotkeyTool {
             let element_center = admitted
                 .as_ref()
                 .map(|element| (element.center.0 as f64, element.center.1 as f64));
-            position_keyboard_cursor(&self.state, &args, hwnd, element_center).await;
+            position_keyboard_cursor(&self.state, &args, hwnd, element_center, delivery).await;
         }
 
         if !px_focus && crate::input::is_xaml_host_hwnd(hwnd) {

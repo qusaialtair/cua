@@ -44,6 +44,7 @@ pub(crate) async fn position_keyboard_cursor(
     args: &Value,
     hwnd: u64,
     explicit: Option<(f64, f64)>,
+    delivery: crate::input::delivery::DeliveryMode,
 ) {
     if cursor_overlay::named_session_cursor_key(args).is_none() {
         return;
@@ -68,7 +69,14 @@ pub(crate) async fn position_keyboard_cursor(
     if hwnd != 0 {
         pin_overlay_above(&cursor_key, hwnd);
     }
-    overlay_glide_to(&cursor_key, x, y).await;
+    overlay_sync_before_input(
+        &cursor_key,
+        x,
+        y,
+        None,
+        delivery,
+    )
+    .await;
     state.cursor_registry.update_position(&cursor_key, x, y);
 }
 
@@ -302,15 +310,6 @@ pub(crate) async fn overlay_glide_to(key: &str, sx: f64, sy: f64) {
     overlay_glide_to_target(key, sx, sy, None).await;
 }
 
-/// Fire-and-forget variant of [`overlay_glide_to`] for background input.
-/// The cursor remains cosmetic: posted/injected input is correct whether or
-/// not the visible glide has arrived, so strict-background actions must not
-/// pay the direct/batched visual synchronization budget. Explicit foreground
-/// actions still use the blocking variant for a more legible visible handoff.
-pub(crate) fn overlay_start_glide_to(key: &str, sx: f64, sy: f64) {
-    overlay_start_glide_to_target(key, sx, sy, None);
-}
-
 /// [`overlay_start_glide_to`] with the targeted element's screen rect.
 pub(crate) fn overlay_start_glide_to_target(
     key: &str,
@@ -329,6 +328,25 @@ pub(crate) fn overlay_start_glide_to_target(
         return;
     }
     crate::overlay::start_cursor_glide_to_target(key.to_owned(), sx, sy, target);
+}
+
+/// Move the cosmetic cursor toward an input target with the synchronization
+/// appropriate for the delivery contract. Background input is correct whether
+/// or not the visual glide has arrived, so it only starts the glide. Explicit
+/// foreground input keeps the blocking handoff so a visible activation reads
+/// as one deliberate cursor movement.
+pub(crate) async fn overlay_sync_before_input(
+    key: &str,
+    sx: f64,
+    sy: f64,
+    target: Option<[f64; 4]>,
+    delivery: crate::input::delivery::DeliveryMode,
+) {
+    if delivery.is_background() {
+        overlay_start_glide_to_target(key, sx, sy, target);
+    } else {
+        overlay_glide_to_target(key, sx, sy, target).await;
+    }
 }
 
 /// [`overlay_glide_to`] with the targeted element's screen rect

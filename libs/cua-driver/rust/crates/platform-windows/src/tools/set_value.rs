@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::impl_::{
-    element_target_rect, overlay_glide_to_target, pin_overlay_above, resolve_cursor_key, ToolState,
+    element_target_rect, overlay_sync_before_input, pin_overlay_above, resolve_cursor_key, ToolState,
 };
 
 // ── set_value ─────────────────────────────────────────────────────────────────
@@ -94,9 +94,8 @@ impl Tool for SetValueTool {
         // the target makes that a no-op while the value is still set, so a
         // background SetValue can't steal the user's foreground. Held across the
         // whole write. (No-op for delivery_mode:"foreground".)
-        let _noact = if crate::input::delivery::DeliveryMode::from_args(&args)
-            != crate::input::delivery::DeliveryMode::Foreground
-        {
+        let delivery = crate::input::delivery::DeliveryMode::from_args(&args);
+        let _noact = if delivery != crate::input::delivery::DeliveryMode::Foreground {
             Some(crate::input::NoActivateGuard::arm(
                 windows::Win32::Foundation::HWND(hwnd as *mut _),
             ))
@@ -111,11 +110,12 @@ impl Tool for SetValueTool {
         {
             let (cx, cy) = admitted.center;
             pin_overlay_above(&cursor_key, hwnd);
-            overlay_glide_to_target(
+            overlay_sync_before_input(
                 &cursor_key,
                 cx as f64,
                 cy as f64,
                 element_target_rect(Some(&admitted), (0, 0)),
+                delivery,
             )
             .await;
             crate::overlay::send_command(
