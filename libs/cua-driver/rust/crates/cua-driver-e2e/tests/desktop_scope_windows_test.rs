@@ -33,7 +33,10 @@ use cua_driver_testkit::e2e::{
     OracleKind, Scope, Targeting,
 };
 use cua_driver_testkit::{harness_app, Driver, McpDriver};
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, SetCursorPos, WindowFromPoint,
+};
 
 /// WPF harness app (built by `tests/fixtures/build/windows.ps1`). Path mirrors
 /// `shared/scenarios.json`'s `wpf.exe_relative_path`.
@@ -131,6 +134,12 @@ fn marker_value(state: &cua_driver_testkit::ToolResponse, marker: &str) -> Optio
         .take_while(|character| character.is_ascii_digit())
         .collect();
     digits.parse().ok()
+}
+
+fn real_cursor_position() -> (i32, i32) {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.expect("read real cursor position");
+    (point.x, point.y)
 }
 
 fn start_scope(driver: &mut McpDriver, session: &str, scope: &str) {
@@ -363,6 +372,26 @@ fn desktop_scope_windowless_scroll_lands_on_control() {
             // lower AX element's fresh screen coordinate.
             let (x, y) = element_center(&pre, "border-click-target");
             let (_, before_y) = element_center(&pre, "btn-increment");
+            // Start over the multiline text input rather than whichever point a
+            // previous test happened to leave the cursor. If the synthetic
+            // positioning move does not update the target's input state, the
+            // wheel remains scoped to this non-scrollable control and the outer
+            // viewport never moves.
+            let (initial_x, initial_y) = element_center(&pre, "txt-multiline-input");
+            unsafe { SetCursorPos(initial_x as i32, initial_y as i32) }
+                .expect("place cursor over pre-scroll text input");
+            let cursor_before = real_cursor_position();
+            let hit_root = unsafe {
+                GetAncestor(
+                    WindowFromPoint(POINT { x: x as i32, y: y as i32 }),
+                    GA_ROOT,
+                )
+                .0 as u64
+            };
+            assert_eq!(
+                hit_root, wid,
+                "desktop scroll target=({x},{y}) is not owned by the fixture before input; cursor_before={cursor_before:?}"
+            );
             let response = driver.call(
                 "scroll",
                 serde_json::json!({
@@ -375,12 +404,94 @@ fn desktop_scope_windowless_scroll_lands_on_control() {
                 "desktop scroll failed: {}",
                 response.text()
             );
+            assert_eq!(
+                real_cursor_position(),
+                cursor_before,
+                "desktop wheel scroll did not restore the real cursor"
+            );
             std::thread::sleep(Duration::from_millis(500));
             let after = snapshot(driver, window_session, pid, wid);
             let (_, after_y) = element_center(&after, "btn-increment");
             assert!(
                 after_y < before_y,
                 "desktop scroll did not move the WPF outer viewport: before_y={before_y}, after_y={after_y}"
+            );
+        },
+    );
+}
+
+/// A later user/app cursor move wins over driver restoration. The watcher moves
+/// the cursor only after the driver's wheel positioning reaches the target, so
+/// unconditional restoration would fail this test by pulling it back.
+#[test]
+#[ignore]
+fn desktop_scope_wheel_preserves_later_cursor_movement() {
+    run_desktop_fixture_case(
+        "scroll_cursor_preserve",
+        DriverRoute::WindowsSendInput,
+        |pid, wid, window_session, desktop_session, driver| {
+            let operator_original = real_cursor_position();
+            let pre = snapshot(driver, window_session, pid, wid);
+            let (target_x, target_y) = element_center(&pre, "border-click-target");
+            let target_x = target_x as i32;
+            let target_y = target_y as i32;
+            // Keep both synthetic cursor positions close to the fixture target
+            // so any queued wheel input remains on the harness window, while
+            // staying well outside the 2px injected-point tolerance. The exact
+            // pixels do not matter because wheel insertion succeeds even when
+            // the watcher redirects the cursor before the queued event is
+            // dispatched.
+            let (away_x, sentinel_x) = if target_x >= 128 {
+                (target_x - 64, target_x - 32)
+            } else {
+                (target_x + 64, target_x + 32)
+            };
+            let away = (away_x, target_y);
+            let sentinel = (sentinel_x, target_y);
+            unsafe { SetCursorPos(away.0, away.1) }.expect("position pre-test cursor");
+
+            let watcher = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    let current = real_cursor_position();
+                    if current.0.abs_diff(target_x) <= 2 && current.1.abs_diff(target_y) <= 2 {
+                        // GetCursorPos can reflect an injected move before the
+                        // input stream has finished processing it. Moving
+                        // immediately would race that in-flight driver move;
+                        // wait briefly so this simulates movement after the
+                        // driver's positioning input rather than during it.
+                        std::thread::sleep(Duration::from_millis(10));
+                        return unsafe { SetCursorPos(sentinel.0, sentinel.1) }.is_ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                false
+            });
+
+            let response = driver.call(
+                "scroll",
+                serde_json::json!({
+                    "session": desktop_session, "scope": "desktop", "x": target_x, "y": target_y,
+                    "direction": "down", "amount": 1
+                }),
+            );
+            let watcher_moved = watcher.join().unwrap_or(false);
+            let final_cursor = real_cursor_position();
+            unsafe { SetCursorPos(operator_original.0, operator_original.1) }
+                .expect("restore operator cursor after wheel movement test");
+
+            assert!(
+                !response.is_error(),
+                "desktop scroll for cursor-preservation oracle failed: {}",
+                response.text()
+            );
+            assert!(
+                watcher_moved,
+                "test watcher never observed the wheel target and could not move the cursor"
+            );
+            assert_eq!(
+                final_cursor, sentinel,
+                "driver restoration yanked a later user/app cursor movement back"
             );
         },
     );

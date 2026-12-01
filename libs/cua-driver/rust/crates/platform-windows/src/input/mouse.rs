@@ -17,7 +17,8 @@ use windows::Win32::System::Threading;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK,
     MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, SendInput, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -806,19 +807,18 @@ fn send_click_synthesized_mods_impl(
         } else {
             40
         }));
+        let mut cursor_restore = None;
         if (mode == ClickMode::Window || modifier_press_failure.is_some())
-            && prev_cursor_valid
             && !button_release_uncertain
         {
             // Restore our injected movement, but leave a later user/app move alone.
             // Desktop clicks normally leave the cursor at the requested point,
             // but a modifier-press failure means no click was sent at all.
-            let mut current_cursor = POINT::default();
-            if GetCursorPos(&mut current_cursor).is_ok()
-                && cursor_still_at_injected_click(current_cursor.x, current_cursor.y, sx, sy)
-            {
-                let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
-            }
+            cursor_restore = Some(if prev_cursor_valid {
+                restore_cursor_if_still_at_injected_point(prev_cursor, sx, sy)
+            } else {
+                CursorRestoreOutcome::PositionUnavailable
+            });
         }
         if let Some((sent, total, cleanup_sent, cleanup_total)) = modifier_press_failure {
             let cleanup_state = if cleanup_sent as usize == cleanup_total {
@@ -826,10 +826,11 @@ fn send_click_synthesized_mods_impl(
             } else {
                 "modifier keys may still be held"
             };
+            let cursor_state = cursor_restore_suffix(&cursor_restore, sx, sy);
             bail!(
                 "SendInput inserted only {sent} of {total} modifier-down events before the \
                  click; no mouse click was sent. Best-effort cleanup inserted {cleanup_sent} \
-                 of {cleanup_total} key-up events; {cleanup_state}."
+                 of {cleanup_total} key-up events; {cleanup_state}.{cursor_state}"
             );
         }
         if button_release_uncertain || modifiers_release_uncertain {
@@ -852,9 +853,10 @@ fn send_click_synthesized_mods_impl(
             bail!("SendInput click cleanup failed: {uncertainty}.");
         }
         if !sent_ok {
+            let cursor_state = cursor_restore_suffix(&cursor_restore, sx, sy);
             bail!(
                 "SendInput inserted fewer modifier or mouse events than expected for the \
-                 foreground click; any pressed mouse button and modifiers were released."
+                 foreground click; any pressed mouse button and modifiers were released.{cursor_state}"
             );
         }
         let actual = GetForegroundWindow();
@@ -870,6 +872,9 @@ fn send_click_synthesized_mods_impl(
                 actual.0
             );
         }
+        if let Some(message) = cursor_restore_uncertainty(&cursor_restore, sx, sy) {
+            bail!("the click input completed, but {message}.");
+        }
     }
 
     Ok(())
@@ -877,6 +882,82 @@ fn send_click_synthesized_mods_impl(
 
 fn cursor_still_at_injected_click(x: i32, y: i32, click_x: i32, click_y: i32) -> bool {
     x.abs_diff(click_x) <= 2 && y.abs_diff(click_y) <= 2
+}
+
+enum CursorRestoreOutcome {
+    Restored,
+    CursorMoved,
+    PositionUnavailable,
+    RestoreFailed(String),
+}
+
+/// Restore `prev` only when the cursor is still at the point this driver
+/// injected. If the user or another app moved it in the meantime, the later
+/// movement wins and the cursor is left there.
+fn restore_cursor_if_still_at_injected_point(
+    prev: POINT,
+    injected_x: i32,
+    injected_y: i32,
+) -> CursorRestoreOutcome {
+    unsafe {
+        // SendInput is queued rather than synchronous. Give a final injected
+        // move a short chance to materialize before treating a mismatch as a
+        // later user/app move; in the common case the first probe already
+        // matches and there is no added latency.
+        let mut current = POINT::default();
+        let mut saw_position = false;
+        let mut at_injected_point = false;
+        for attempt in 0..5 {
+            if GetCursorPos(&mut current).is_ok() {
+                saw_position = true;
+                if cursor_still_at_injected_click(current.x, current.y, injected_x, injected_y) {
+                    at_injected_point = true;
+                    break;
+                }
+            }
+            if attempt + 1 < 5 {
+                sleep(Duration::from_millis(5));
+            }
+        }
+        if !saw_position {
+            return CursorRestoreOutcome::PositionUnavailable;
+        }
+        if !at_injected_point {
+            return CursorRestoreOutcome::CursorMoved;
+        }
+        match SetCursorPos(prev.x, prev.y) {
+            Ok(()) => CursorRestoreOutcome::Restored,
+            Err(error) => CursorRestoreOutcome::RestoreFailed(error.to_string()),
+        }
+    }
+}
+
+fn cursor_restore_uncertainty(
+    outcome: &Option<CursorRestoreOutcome>,
+    injected_x: i32,
+    injected_y: i32,
+) -> Option<String> {
+    match outcome {
+        Some(CursorRestoreOutcome::PositionUnavailable) => Some(format!(
+            "the original cursor position was unavailable; the cursor may remain at \
+             screen ({injected_x},{injected_y})"
+        )),
+        Some(CursorRestoreOutcome::RestoreFailed(error)) => Some(format!(
+            "cursor restoration failed: {error}; the cursor may remain at screen \
+             ({injected_x},{injected_y})"
+        )),
+        _ => None,
+    }
+}
+
+fn cursor_restore_suffix(
+    outcome: &Option<CursorRestoreOutcome>,
+    injected_x: i32,
+    injected_y: i32,
+) -> String {
+    cursor_restore_uncertainty(outcome, injected_x, injected_y)
+        .map(|message| format!(" {message}."))
+        .unwrap_or_default()
 }
 
 /// Press-hold-move-release drag via `SendInput`, used by the `drag` tool's
@@ -1086,7 +1167,7 @@ fn send_drag_synthesized_impl(
     unsafe {
         let prev_fg = GetForegroundWindow();
         let mut prev_cursor = POINT::default();
-        let _ = GetCursorPos(&mut prev_cursor);
+        let prev_cursor_valid = GetCursorPos(&mut prev_cursor).is_ok();
         // Capture whether the target was ALREADY always-on-top so we only demote
         // below if WE promoted it (else we'd strip a legitimate topmost window).
         let was_topmost = (GetWindowLongPtrW(target, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0 != 0;
@@ -1095,7 +1176,7 @@ fn send_drag_synthesized_impl(
         // The active path leaves z-order alone; its caller restores foreground.
         // The cursor stays put when the release is unconfirmed: moving a cursor
         // whose button may still be held would continue the drag.
-        let restore = |move_cursor: bool| {
+        let restore = |move_cursor: bool, injected_cursor: (i32, i32)| {
             if !activate {
                 if !was_topmost {
                     let _ = SetWindowPos(
@@ -1121,7 +1202,17 @@ fn send_drag_synthesized_impl(
                 }
             }
             if move_cursor {
-                let _ = SetCursorPos(prev_cursor.x, prev_cursor.y);
+                if prev_cursor_valid {
+                    Some(restore_cursor_if_still_at_injected_point(
+                        prev_cursor,
+                        injected_cursor.0,
+                        injected_cursor.1,
+                    ))
+                } else {
+                    Some(CursorRestoreOutcome::PositionUnavailable)
+                }
+            } else {
+                None
             }
         };
 
@@ -1198,7 +1289,7 @@ fn send_drag_synthesized_impl(
                     );
                 let modifiers_released =
                     cleanup_sent as usize == cleanup_total || release_modifiers();
-                restore(true);
+                restore(false, (sx_from, sy_from));
                 drop(noactivate);
                 if modifiers_released {
                     bail!(
@@ -1224,7 +1315,7 @@ fn send_drag_synthesized_impl(
         // activation and hit-testing can take long enough for Escape to be pressed.
         if physical_escape_is_down() {
             let modifiers_released = release_modifiers();
-            restore(true);
+            restore(false, (sx_from, sy_from));
             drop(noactivate);
             if modifiers_released {
                 bail!(
@@ -1248,19 +1339,20 @@ fn send_drag_synthesized_impl(
         if sent as usize != prelude.len() {
             // Records insert in order, so a short prelude never pressed the button.
             let modifiers_released = release_modifiers();
-            restore(true);
+            let cursor_restore = restore(true, (sx_from, sy_from));
+            let cursor_state = cursor_restore_suffix(&cursor_restore, sx_from, sy_from);
             drop(noactivate);
             if modifiers_released {
                 bail!(
                     "SendInput drag-prelude inserted {sent}/{} events; the button was not \
-                     pressed and any pressed modifiers were released",
+                     pressed and any pressed modifiers were released{cursor_state}",
                     prelude.len()
                 );
             }
             bail!(
                 "SendInput drag-prelude inserted {sent}/{} events; the button was not \
                  pressed, but modifier key releases were not inserted after a retry; \
-                 modifier keys may still be held",
+                 modifier keys may still be held{cursor_state}",
                 prelude.len()
             );
         }
@@ -1324,7 +1416,11 @@ fn send_drag_synthesized_impl(
             sleep(Duration::from_millis(release_settle_ms));
         }
         let modifiers_released = release_modifiers();
-        restore(released);
+        // Button-up records do not themselves move the cursor; the last
+        // successfully inserted move is the position this driver actually owns.
+        // Using the requested endpoint here would misclassify a partial move
+        // stream as later user movement and skip restoration incorrectly.
+        let cursor_restore = restore(released, cursor_at);
         drop(noactivate);
 
         if !released {
@@ -1334,24 +1430,29 @@ fn send_drag_synthesized_impl(
                  button may still be held at screen ({cx},{cy}), so the cursor was left there."
             );
         }
+        let (restore_x, restore_y) = cursor_at;
+        let cursor_state = cursor_restore_suffix(&cursor_restore, restore_x, restore_y);
         if !modifiers_released {
             bail!(
                 "SendInput did not insert the drag's modifier key releases after a retry; \
-                 modifier keys may still be held."
+                 modifier keys may still be held.{cursor_state}"
             );
         }
         if escape_interrupted {
             bail!(
                 "input_interrupted: physical Escape stopped the drag after {moves_inserted} of \
                  {move_total} move events; the button and modifiers were released at the \
-                 interruption point."
+                 interruption point.{cursor_state}"
             );
         }
         if !moves_ok {
             bail!(
                 "SendInput inserted {moves_inserted} of {move_total} drag move events; the \
-                 button was released."
+                 button was released.{cursor_state}"
             );
+        }
+        if let Some(message) = cursor_restore_uncertainty(&cursor_restore, restore_x, restore_y) {
+            bail!("the drag input completed, but {message}.");
         }
     }
 
@@ -1377,9 +1478,10 @@ fn wheel_mouse_data(ticks: i32) -> u32 {
 /// Synthesize a single mouse-wheel event at screen coordinates `(sx, sy)` via
 /// `SendInput`.
 ///
-/// The OS routes wheel input to the window **under the cursor**, not the
-/// foreground window, so we `SetCursorPos(sx, sy)` first to place the wheel
-/// over the intended target. `ticks` encodes both magnitude and direction:
+/// The OS routes wheel input according to the pointer position and the target
+/// framework's mouse-move state. The wheel record itself carries no coordinates,
+/// so an ordered absolute move record positions the pointer in the same input
+/// batch immediately before the wheel. `ticks` encodes both magnitude and direction:
 /// positive scrolls up (vertical) / right (horizontal), negative scrolls down /
 /// left — matching the `MOUSEEVENTF_WHEEL` / `MOUSEEVENTF_HWHEEL` convention
 /// where `mouseData = WHEEL_DELTA * ticks`.
@@ -1409,36 +1511,74 @@ pub fn send_wheel_synthesized(sx: i32, sy: i32, ticks: i32, horizontal: bool) ->
         },
     };
 
+    let (vd_x, vd_y, vd_w, vd_h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+        )
+    };
+    let (nx, ny) = crate::virtualdesk::to_virtualdesk_absolute(sx, sy, vd_x, vd_y, vd_w, vd_h);
+    let positioning_move_input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: nx,
+                dy: ny,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE
+                    | MOUSEEVENTF_MOVE_NOCOALESCE
+                    | MOUSEEVENTF_ABSOLUTE
+                    | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
     unsafe {
         let mut prev_cursor = POINT::default();
         let prev_cursor_valid = GetCursorPos(&mut prev_cursor).is_ok();
 
-        // Wheel routes to the window under the cursor — place it on the target.
-        // Unlike click/drag move records, the wheel INPUT carries no coordinates,
-        // so a positioning failure here would scroll whatever is under the
-        // existing cursor. Refuse before inserting the wheel event.
-        if let Err(error) = SetCursorPos(sx, sy) {
-            bail!(
-                "SetCursorPos({sx}, {sy}) failed before wheel input; no wheel input was sent: {error}"
-            );
-        }
-
-        let events = [wheel_input];
+        // Insert the positioning move and wheel as one ordered batch. The wheel
+        // record itself carries no coordinates, while SetCursorPos would neither
+        // synchronize with the input queue nor generate the mouse-move input
+        // frameworks use to update their hover position. This ordered move is
+        // therefore the positioning mechanism; when it is not inserted, the
+        // ordered wheel is not inserted either.
+        let events = [positioning_move_input, wheel_input];
         let sent = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
         if sent as usize != events.len() {
-            let restored = prev_cursor_valid
-                && SetCursorPos(prev_cursor.x, prev_cursor.y).is_ok();
-            if restored {
-                bail!("SendInput inserted {sent}/{} wheel events", events.len());
+            let insertion_state = if sent == 0 {
+                "neither the positioning move nor the wheel was inserted"
+            } else {
+                // Records insert in order, so one inserted record is the move;
+                // the wheel itself never entered the input stream.
+                "the positioning move was inserted, but the wheel was not"
+            };
+            let cursor_restore = Some(if prev_cursor_valid {
+                restore_cursor_if_still_at_injected_point(prev_cursor, sx, sy)
+            } else {
+                CursorRestoreOutcome::PositionUnavailable
+            });
+            if matches!(cursor_restore, Some(CursorRestoreOutcome::CursorMoved)) {
+                bail!(
+                    "SendInput wheel batch inserted {sent}/{} events; {insertion_state}; the \
+                     cursor had moved away from the wheel target and was left at its later position",
+                    events.len()
+                );
             }
+            let cursor_state = cursor_restore_suffix(&cursor_restore, sx, sy);
             bail!(
-                "SendInput inserted {sent}/{} wheel events; the cursor could not be restored \
-                 and may remain at screen ({sx},{sy})",
+                "SendInput wheel batch inserted {sent}/{} events; {insertion_state}.{cursor_state}",
                 events.len()
             );
         }
 
-        // Brief settle, then restore the cursor.
+        // Brief settle, then restore only our own injected cursor movement. If
+        // the user or another app moved within this short window, that later
+        // movement wins instead of being yanked back by the driver.
         sleep(Duration::from_millis(20));
         if !prev_cursor_valid {
             bail!(
@@ -1446,13 +1586,23 @@ pub fn send_wheel_synthesized(sx: i32, sy: i32, ticks: i32, horizontal: bool) ->
                  cursor position was unavailable; the cursor remains at the wheel target."
             );
         }
-        if let Err(error) = SetCursorPos(prev_cursor.x, prev_cursor.y) {
-            bail!(
-                "SendInput inserted the wheel event at screen ({sx},{sy}), but cursor \
-                 restoration to ({},{}) failed: {error}; the cursor may remain at the wheel target.",
-                prev_cursor.x,
-                prev_cursor.y
-            );
+        match restore_cursor_if_still_at_injected_point(prev_cursor, sx, sy) {
+            CursorRestoreOutcome::Restored | CursorRestoreOutcome::CursorMoved => {}
+            CursorRestoreOutcome::PositionUnavailable => {
+                bail!(
+                    "SendInput inserted the wheel event at screen ({sx},{sy}), but the cursor \
+                     position was unavailable during restoration; the cursor may remain at the \
+                     wheel target."
+                );
+            }
+            CursorRestoreOutcome::RestoreFailed(error) => {
+                bail!(
+                    "SendInput inserted the wheel event at screen ({sx},{sy}), but cursor \
+                     restoration to ({},{}) failed: {error}; the cursor may remain at the wheel target.",
+                    prev_cursor.x,
+                    prev_cursor.y
+                );
+            }
         }
     }
 
@@ -1638,7 +1788,10 @@ mod click_partial_input_tests {
 
 #[cfg(test)]
 mod cursor_restore_tests {
-    use super::cursor_still_at_injected_click;
+    use super::{
+        cursor_restore_suffix, cursor_restore_uncertainty, cursor_still_at_injected_click,
+        CursorRestoreOutcome,
+    };
 
     #[test]
     fn restore_only_while_the_cursor_remains_at_the_injected_point() {
@@ -1647,6 +1800,42 @@ mod cursor_restore_tests {
         assert!(!cursor_still_at_injected_click(-97, 200, -100, 200));
         assert!(!cursor_still_at_injected_click(-100, 203, -100, 200));
         assert!(!cursor_still_at_injected_click(i32::MIN, 0, i32::MAX, 0));
+    }
+
+    #[test]
+    fn restore_outcomes_distinguish_intentional_leaving_from_uncertainty() {
+        assert!(cursor_restore_uncertainty(&None, 10, 20).is_none());
+        assert!(
+            cursor_restore_uncertainty(&Some(CursorRestoreOutcome::Restored), 10, 20).is_none()
+        );
+        assert!(
+            cursor_restore_uncertainty(&Some(CursorRestoreOutcome::CursorMoved), 10, 20)
+                .is_none()
+        );
+
+        let unavailable = cursor_restore_uncertainty(
+            &Some(CursorRestoreOutcome::PositionUnavailable),
+            10,
+            20,
+        )
+        .expect("position uncertainty should be disclosed");
+        assert!(unavailable.contains("original cursor position was unavailable"));
+        assert!(unavailable.contains("(10,20)"));
+
+        let failed = cursor_restore_uncertainty(
+            &Some(CursorRestoreOutcome::RestoreFailed("denied".to_string())),
+            10,
+            20,
+        )
+        .expect("restoration failure should be disclosed");
+        assert!(failed.contains("cursor restoration failed: denied"));
+        assert!(failed.contains("(10,20)"));
+        assert!(cursor_restore_suffix(
+            &Some(CursorRestoreOutcome::RestoreFailed("denied".to_string())),
+            10,
+            20
+        )
+        .starts_with(" cursor restoration failed: denied"));
     }
 }
 

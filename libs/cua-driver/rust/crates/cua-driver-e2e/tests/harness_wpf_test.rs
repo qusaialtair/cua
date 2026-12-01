@@ -1845,6 +1845,12 @@ fn harness_wpf_slider_drag_holds_modifier() {
             let (x, y, width, height) = pixel_frame(&pre, "sld-value", bounds);
             let (track_x, ..) = pixel_frame(&pre, "IncreaseLarge", bounds);
 
+            unsafe {
+                SetCursorPos(bounds.0 as i32 + 10, bounds.1 as i32 + 10)
+                    .expect("place cursor away from drag target");
+            }
+            let mut cursor_before = POINT::default();
+            unsafe { GetCursorPos(&mut cursor_before) }.expect("read pre-drag cursor position");
             let drag = driver.call(
                 "drag",
                 serde_json::json!({
@@ -1860,6 +1866,13 @@ fn harness_wpf_slider_drag_holds_modifier() {
                 !drag.is_error(),
                 "modified foreground drag failed: {}",
                 drag.text()
+            );
+            let mut cursor_after = POINT::default();
+            unsafe { GetCursorPos(&mut cursor_after) }.expect("read post-drag cursor position");
+            assert_eq!(
+                (cursor_after.x, cursor_after.y),
+                (cursor_before.x, cursor_before.y),
+                "modified foreground drag did not restore the real cursor"
             );
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
