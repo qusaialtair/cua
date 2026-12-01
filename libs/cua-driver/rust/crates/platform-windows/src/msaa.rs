@@ -138,11 +138,18 @@ unsafe fn walk(
         .get_accRole(&self_var)
         .ok()
         .and_then(|v| variant_to_i32(&v));
-    let name: Option<String> = acc
+    let raw_name: Option<String> = acc
         .get_accName(&self_var)
         .ok()
         .map(|b| b.to_string())
         .filter(|s| !s.trim().is_empty());
+    let raw_keyboard_shortcut: Option<String> = acc
+        .get_accKeyboardShortcut(&self_var)
+        .ok()
+        .map(|b| b.to_string())
+        .filter(|s| !s.trim().is_empty());
+    let (name, accelerator_key) = split_msaa_accelerator(raw_name);
+    let access_key = normalize_msaa_access_key(raw_keyboard_shortcut);
     let default_action: Option<String> = acc
         .get_accDefaultAction(&self_var)
         .ok()
@@ -194,8 +201,8 @@ unsafe fn walk(
                 value: None,
                 automation_id: None,
                 help_text: None,
-                accelerator_key: None,
-                access_key: None,
+                accelerator_key: accelerator_key.clone(),
+                access_key: access_key.clone(),
                 actions: actions.clone(),
                 enabled: None,
                 selected: None,
@@ -218,8 +225,8 @@ unsafe fn walk(
                 value: None,
                 automation_id: None,
                 help_text: None,
-                accelerator_key: None,
-                access_key: None,
+                accelerator_key: accelerator_key.clone(),
+                access_key: access_key.clone(),
                 actions: Vec::new(),
                 enabled: None,
                 selected: None,
@@ -283,6 +290,46 @@ unsafe fn walk(
             }
         }
     }
+}
+
+/// Split the accelerator suffix encoded in an MSAA accessible name.
+///
+/// Win32 menu resources encode the accelerator as the text after a tab (for
+/// example `Open...\tCtrl+O`). LibreOffice/VCL reuses that convention even for
+/// menu entries it misreports as ROLE_SYSTEM_CLIENT (`Pane`). Keeping the
+/// suffix inside `name` makes the row harder to read and hides a structured
+/// inventory signal, so the visible label stays in `name` and the suffix
+/// becomes `accelerator_key`. Names without a nonempty tab suffix are unchanged.
+fn split_msaa_accelerator(name: Option<String>) -> (Option<String>, Option<String>) {
+    let Some(name) = name else {
+        return (None, None);
+    };
+    let Some((label, accelerator)) = name.split_once('\t') else {
+        return (Some(name), None);
+    };
+    let accelerator = accelerator.trim();
+    if accelerator.is_empty() {
+        return (Some(name), None);
+    }
+    let label = label.trim_end();
+    (
+        (!label.is_empty()).then(|| label.to_owned()),
+        Some(accelerator.to_owned()),
+    )
+}
+
+/// Normalize MSAA access-key text without changing its key identity.
+///
+/// Microsoft's contract permits values such as `f` or `Alt+n`. LibreOffice's
+/// VCL provider instead prefixes menu mnemonics with a newline and sometimes
+/// uses NUL for no key (`"\nF"`, `"\n\0"`). Control sentinels are not useful
+/// agent-facing metadata and can corrupt Markdown/JSON displays, so remove
+/// them at the boundary while preserving the mnemonic character itself.
+fn normalize_msaa_access_key(value: Option<String>) -> Option<String> {
+    let value = value?;
+    let normalized =
+        value.trim_matches(|ch| ch == '\0' || ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ');
+    (!normalized.is_empty()).then(|| normalized.to_owned())
 }
 
 /// Invoke an MSAA element's default action through its retained `IAccessible`
@@ -403,4 +450,37 @@ fn render_lines(lines: &[(usize, String)]) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod msaa_keyboard_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn msaa_name_tab_suffix_becomes_accelerator_metadata() {
+        let (name, accelerator) = split_msaa_accelerator(Some("Open...\tCtrl+O".to_owned()));
+        assert_eq!(name.as_deref(), Some("Open..."));
+        assert_eq!(accelerator.as_deref(), Some("Ctrl+O"));
+
+        let (name, accelerator) = split_msaa_accelerator(Some("Plain item".to_owned()));
+        assert_eq!(name.as_deref(), Some("Plain item"));
+        assert_eq!(accelerator, None);
+
+        let (name, accelerator) = split_msaa_accelerator(Some("Left\tCtrl+L".to_owned()));
+        assert_eq!(name.as_deref(), Some("Left"));
+        assert_eq!(accelerator.as_deref(), Some("Ctrl+L"));
+    }
+
+    #[test]
+    fn msaa_access_key_control_sentinels_are_removed() {
+        assert_eq!(
+            normalize_msaa_access_key(Some("\nF".to_owned())).as_deref(),
+            Some("F")
+        );
+        assert_eq!(normalize_msaa_access_key(Some("\n\0".to_owned())), None);
+        assert_eq!(
+            normalize_msaa_access_key(Some("Alt+n".to_owned())).as_deref(),
+            Some("Alt+n")
+        );
+    }
 }
