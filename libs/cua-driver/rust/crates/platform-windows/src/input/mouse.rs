@@ -23,7 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
-    GA_ROOT, GCL_STYLE, GWL_EXSTYLE, GetAncestor, GetClassLongPtrW, GetCursorPos,
+    GA_ROOT, GCL_STYLE, GWL_EXSTYLE, GetAncestor, GetClassLongPtrW, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP,
     HWND_TOPMOST, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos,
@@ -95,6 +95,17 @@ impl Drop for SuspendedThread {
     fn drop(&mut self) {
         unsafe { Threading::ResumeThread(*self.0) };
     }
+}
+
+
+fn is_qt_window_class_name(class_name: &str) -> bool {
+    class_name.starts_with("Qt") && class_name.contains("QWindow")
+}
+
+fn hwnd_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
 }
 
 fn posted_press_message(down: u32, double: u32, click_index: usize, wants_double: bool) -> u32 {
@@ -439,6 +450,10 @@ fn make_lparam(x: i32, y: i32) -> LPARAM {
 ///
 /// Cheap call: one `GetClassNameW` to a 32-char buffer + a `matches!` against
 /// the known prefixes. Suitable to call inline in the click dispatch hot path.
+pub fn is_qt_target_window(hwnd: u64) -> bool {
+    is_qt_window_class_name(&hwnd_class_name(HWND(hwnd as *mut _)))
+}
+
 pub fn is_chromium_target_window(hwnd: u64) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
     if hwnd == 0 {
@@ -2216,5 +2231,16 @@ mod wheel_tests {
         ] {
             assert_eq!(wheel_mouse_data(ticks), expected, "ticks={ticks}");
         }
+    }
+}
+
+#[cfg(test)]
+mod qt_double_click_tests {
+    #[test]
+    fn qt_window_classes_need_explicit_posted_double_click_messages() {
+        assert!(super::is_qt_window_class_name("Qt683QWindowIcon"));
+        assert!(super::is_qt_window_class_name("Qt6QWindowTool"));
+        assert!(!super::is_qt_window_class_name("Chrome_WidgetWin_1"));
+        assert!(!super::is_qt_window_class_name("TkTopLevel"));
     }
 }

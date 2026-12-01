@@ -195,7 +195,8 @@ impl Tool for DoubleClickTool {
                 );
             }
             if delivery.is_background()
-                && crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::MouseClick)
+                && (crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::MouseClick)
+                    || crate::input::is_qt_target_window(hwnd))
             {
                 let inj = tokio::task::spawn_blocking({
                     let admitted = admitted.clone();
@@ -318,7 +319,8 @@ impl Tool for DoubleClickTool {
                 );
             }
             if delivery.is_background()
-                && crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::MouseClick)
+                && (crate::input::delivery::would_be_silently_dropped(hwnd, EventKind::MouseClick)
+                    || crate::input::is_qt_target_window(hwnd))
             {
                 let inj = tokio::task::spawn_blocking({
                     let admitted = admitted.clone();
