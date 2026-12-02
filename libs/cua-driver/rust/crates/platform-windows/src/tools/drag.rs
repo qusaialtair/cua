@@ -681,26 +681,45 @@ impl Tool for DragTool {
             let inject_durations = stroke_durations.clone();
             let inject_steps = stroke_step_counts.clone();
             let inject_visual_steps = inject_steps.clone();
-            let inj = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let inj = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<String>> {
                 let stroke_total = inject_paths.len();
+                let mut cursor_restore_uncertainties = Vec::new();
                 for (index, stroke) in inject_paths.iter().enumerate() {
-                    if let Err(error) = crate::input::inject::inject_drag_path_screen(
+                    match crate::input::inject::inject_drag_path_screen(
                         target,
                         stroke,
                         inject_steps[index].max(8),
                         &btn,
                     ) {
-                        if index == 0 {
-                            return Err(error);
+                        Ok(outcome) => {
+                            if let Some(message) = outcome.cursor_restore_uncertainty {
+                                if stroke_total == 1 {
+                                    cursor_restore_uncertainties.push(message);
+                                } else {
+                                    cursor_restore_uncertainties
+                                        .push(format!("stroke {}: {message}", index + 1));
+                                }
+                            }
                         }
-                        return Err(anyhow::anyhow!(
-                            "multi-stroke drag interrupted at stroke {} of {} after earlier strokes may have been delivered: {error}",
-                            index + 1,
-                            stroke_total,
-                        ));
+                        Err(error) => {
+                            if index == 0 {
+                                return Err(error);
+                            }
+                            let mut message = format!(
+                                "multi-stroke drag interrupted at stroke {} of {} after earlier strokes may have been delivered: {error}",
+                                index + 1,
+                                stroke_total,
+                            );
+                            if !cursor_restore_uncertainties.is_empty() {
+                                message
+                                    .push_str("; cursor restoration uncertainty from earlier strokes: ");
+                                message.push_str(&cursor_restore_uncertainties.join("; "));
+                            }
+                            return Err(anyhow::anyhow!(message));
+                        }
                     }
                 }
-                Ok(())
+                Ok(cursor_restore_uncertainties)
             });
             let visual_drag = track_overlay_drag_strokes(
                 cursor_key.clone(),
@@ -710,11 +729,18 @@ impl Tool for DragTool {
             );
             let (inj, ()) = tokio::join!(inj, visual_drag);
             return match inj {
-                Ok(Ok(())) => ToolResult::text(format!(
-                    "✅ Sent drag via synthetic pen/touch injection on pid {raw_pid} \
+                Ok(Ok(cursor_restore_uncertainties)) => {
+                    let cursor_restore_suffix = if cursor_restore_uncertainties.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}.", cursor_restore_uncertainties.join("; "))
+                    };
+                    ToolResult::text(format!(
+                        "✅ Sent drag via synthetic pen/touch injection on pid {raw_pid} \
                          from screen ({sx_from},{sy_from}) → ({sx_to},{sy_to}) \
-                         (delivery_mode:background, PostMessage would have been dropped)."
-                )),
+                         (delivery_mode:background, PostMessage would have been dropped).{cursor_restore_suffix}"
+                    ))
+                },
                 Ok(Err(e)) => crate::input::delivery::background_injection_error(
                     hwnd,
                     EventKind::MouseMove,

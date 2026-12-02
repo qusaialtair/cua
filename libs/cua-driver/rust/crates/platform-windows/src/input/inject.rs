@@ -333,6 +333,27 @@ impl InjectClickOutcome {
     }
 }
 
+/// Result metadata for a synthetic drag whose input completed the injection stream.
+pub struct InjectDragOutcome {
+    pub cursor_restore_uncertainty: Option<String>,
+}
+
+fn drag_cursor_restore_uncertainty(
+    outcome: &Option<crate::input::mouse::CursorRestoreOutcome>,
+) -> Option<String> {
+    use crate::input::mouse::CursorRestoreOutcome;
+    match outcome {
+        Some(CursorRestoreOutcome::PositionUnavailable) => Some(
+            "the original cursor position was unavailable; the cursor may remain on the injected drag path"
+                .to_string(),
+        ),
+        Some(CursorRestoreOutcome::RestoreFailed(error)) => Some(format!(
+            "cursor restoration after synthetic drag input failed ({error}); the cursor may              remain on the injected drag path"
+        )),
+        _ => None,
+    }
+}
+
 /// One down→up **pen** tap at screen `(sx, sy)`. When `barrel` is set the pen's
 /// barrel button is held for the contact, which the system maps to a secondary
 /// (right) click — both for `WM_POINTER`-aware apps (Chromium/WPF/UWP) and via
@@ -852,7 +873,10 @@ mod task_view_desktop_tests {
 /// current position is still owned by that stroke. Synthetic pen/touch input
 /// can be promoted asynchronously, so probe a second time after a successful
 /// restore; a later user/application move is deliberately left alone.
-fn restore_owned_cursor_after_drag(prev_cursor: POINT, injected_path: &[(i32, i32)]) {
+fn restore_owned_cursor_after_drag(
+    prev_cursor: POINT,
+    injected_path: &[(i32, i32)],
+) -> crate::input::mouse::CursorRestoreOutcome {
     let first = crate::input::mouse::restore_cursor_if_still_on_injected_path(
         prev_cursor,
         injected_path,
@@ -862,18 +886,30 @@ fn restore_owned_cursor_after_drag(prev_cursor: POINT, injected_path: &[(i32, i3
         crate::input::mouse::CursorRestoreOutcome::Restored
     ) {
         sleep(Duration::from_millis(12));
-        let _ = crate::input::mouse::restore_cursor_if_still_on_injected_path(
+        let second = crate::input::mouse::restore_cursor_if_still_on_injected_path(
             prev_cursor,
             injected_path,
         );
+        if matches!(
+            second,
+            crate::input::mouse::CursorRestoreOutcome::PositionUnavailable
+                | crate::input::mouse::CursorRestoreOutcome::RestoreFailed(_)
+        ) {
+            return second;
+        }
     }
+    first
 }
 
 /// One polyline pen press-drag-release. The path is complete screen-space
 /// input including its start and end; arc-length sampling preserves interior
 /// vertices exactly. A single synthetic pen device is created for the whole
 /// stroke. The barrel button is held when `barrel` is set (secondary drag).
-fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Result<()> {
+fn pen_drag_path(
+    screen_path: &[(i32, i32)],
+    steps: usize,
+    barrel: bool,
+) -> Result<InjectDragOutcome> {
     if screen_path.len() < 2 {
         bail!("pen drag path requires at least two points");
     }
@@ -881,6 +917,7 @@ fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Resu
     let (sx1, sy1) = *screen_path.last().expect("non-empty pen path");
     let mut prev_cursor = POINT::default();
     let prev_cursor_valid = unsafe { GetCursorPos(&mut prev_cursor) }.is_ok();
+    let cursor_restore_uncertainty;
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
             .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(PEN): {e}"))?;
@@ -934,12 +971,24 @@ fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Resu
         let up = mk(POINTER_FLAG_UP, sx1, sy1);
         res = res.and(InjectSyntheticPointerInput(dev, &[up]));
         DestroySyntheticPointerDevice(dev);
-        if prev_cursor_valid {
-            restore_owned_cursor_after_drag(prev_cursor, &ownership_path);
+        let restore_outcome = if prev_cursor_valid {
+            Some(restore_owned_cursor_after_drag(prev_cursor, &ownership_path))
+        } else {
+            Some(crate::input::mouse::CursorRestoreOutcome::PositionUnavailable)
+        };
+        cursor_restore_uncertainty = drag_cursor_restore_uncertainty(&restore_outcome);
+        if let Err(error) = res {
+            let mut message = format!("InjectSyntheticPointerInput(pen drag): {error}");
+            if let Some(restore_message) = &cursor_restore_uncertainty {
+                message.push_str("; ");
+                message.push_str(restore_message);
+            }
+            return Err(StrokeInterrupted(message).into());
         }
-        res.map_err(|e| StrokeInterrupted(format!("InjectSyntheticPointerInput(pen drag): {e}")))?;
     }
-    Ok(())
+    Ok(InjectDragOutcome {
+        cursor_restore_uncertainty,
+    })
 }
 
 /// A **persistent** synthetic touch digitizer, created once and never
@@ -1029,13 +1078,17 @@ fn touch_taps(sx: i32, sy: i32, count: usize) -> Result<()> {
 /// two-point strokes keep the historical very
 /// small sample budget to minimize cursor excursion on promoted-touch targets;
 /// polylines get a bounded but larger budget so corners are not erased.
-fn touch_drag_path(screen_path: &[(i32, i32)], steps: usize) -> Result<()> {
+fn touch_drag_path(
+    screen_path: &[(i32, i32)],
+    steps: usize,
+) -> Result<InjectDragOutcome> {
     if screen_path.len() < 2 {
         bail!("touch drag path requires at least two points");
     }
     let (sx0, sy0) = screen_path[0];
     let (sx1, sy1) = *screen_path.last().expect("non-empty touch path");
     let mut dev_guard = TOUCH_DEV.lock().unwrap_or_else(|e| e.into_inner());
+    let cursor_restore_uncertainty;
     unsafe {
         // A non-pointer-aware window (WPF) makes the OS promote the PRIMARY touch
         // contact to a mouse event, which drags the system cursor to the contact
@@ -1126,23 +1179,35 @@ fn touch_drag_path(screen_path: &[(i32, i32)], steps: usize) -> Result<()> {
         // restored stroke. A later user/application move is deliberately left
         // alone. Pointer-aware targets (Chromium) never move the cursor, making
         // this a no-op.
-        if have_cpos {
-            restore_owned_cursor_after_drag(cpos, &ownership_path);
-        }
+        let restore_outcome = if have_cpos {
+            Some(restore_owned_cursor_after_drag(cpos, &ownership_path))
+        } else {
+            Some(crate::input::mouse::CursorRestoreOutcome::PositionUnavailable)
+        };
+        cursor_restore_uncertainty = drag_cursor_restore_uncertainty(&restore_outcome);
         // device intentionally NOT destroyed — see TOUCH_DEV.
-        res.map_err(|e| {
-            StrokeInterrupted(format!("InjectSyntheticPointerInput(touch drag): {e}"))
-        })?;
+        if let Err(error) = res {
+            let mut message = format!("InjectSyntheticPointerInput(touch drag): {error}");
+            if let Some(restore_message) = &cursor_restore_uncertainty {
+                message.push_str("; ");
+                message.push_str(restore_message);
+            }
+            return Err(StrokeInterrupted(message).into());
+        }
     }
-    Ok(())
+    Ok(InjectDragOutcome {
+        cursor_restore_uncertainty,
+    })
 }
 
 /// Inject a press-drag-release at **screen** coordinates, routed by the system
-/// to whatever window is under the path — without a foreground swap and without
-/// moving the user's cursor. This is the background fallback for canvases whose
-/// content (Chromium/WPF/GTK) silently drops a PostMessage drag: synthetic-pen
-/// input arrives through the system input queue and is accepted directly
-/// (Chromium/WPF) or promoted to mouse for legacy Win32. `left` → primary
+/// to whatever window is under the path — without a foreground swap. Promoted
+/// input can briefly move the user's cursor, but driver-owned movement is
+/// restored afterward and restoration uncertainty is returned. This is the
+/// background fallback for canvases whose content (Chromium/WPF/GTK) silently
+/// drops a PostMessage drag: synthetic pen/touch input arrives through the
+/// system input queue and is accepted directly or promoted to mouse for legacy
+/// Win32. `left` → primary
 /// stroke, `right` → barrel-held secondary stroke; the target is held
 /// non-activatable + cloaked so any transient raise stays invisible.
 pub fn inject_drag_screen(
@@ -1153,7 +1218,7 @@ pub fn inject_drag_screen(
     sy1: i32,
     steps: usize,
     button: &str,
-) -> Result<()> {
+) -> Result<InjectDragOutcome> {
     inject_drag_path_screen(target, &[(sx0, sy0), (sx1, sy1)], steps, button)
 }
 
@@ -1164,7 +1229,7 @@ pub fn inject_drag_path_screen(
     screen_path: &[(i32, i32)],
     steps: usize,
     button: &str,
-) -> Result<()> {
+) -> Result<InjectDragOutcome> {
     if screen_path.len() < 2 {
         bail!("inject drag path requires at least two points");
     }
@@ -1239,6 +1304,29 @@ mod iconic_sentinel_tests {
         ));
         assert!(!is_shell_handwriting_canvas_class("ShellHandwriting"));
         assert!(!is_shell_handwriting_canvas_class("Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn drag_cursor_restore_uncertainty_is_exact_and_path_scoped() {
+        use crate::input::mouse::CursorRestoreOutcome;
+
+        let unavailable = drag_cursor_restore_uncertainty(&Some(
+            CursorRestoreOutcome::PositionUnavailable,
+        ))
+        .expect("position failure must be disclosed");
+        assert!(unavailable.contains("original cursor position was unavailable"));
+        assert!(unavailable.contains("injected drag path"));
+
+        let failed = drag_cursor_restore_uncertainty(&Some(CursorRestoreOutcome::RestoreFailed(
+            "access denied".to_string(),
+        )))
+        .expect("restore failure must be disclosed");
+        assert!(failed.contains("access denied"));
+        assert!(failed.contains("injected drag path"));
+
+        assert!(drag_cursor_restore_uncertainty(&Some(CursorRestoreOutcome::CursorMoved)).is_none());
+        assert!(drag_cursor_restore_uncertainty(&Some(CursorRestoreOutcome::Restored)).is_none());
+        assert!(drag_cursor_restore_uncertainty(&None).is_none());
     }
 
     #[test]
