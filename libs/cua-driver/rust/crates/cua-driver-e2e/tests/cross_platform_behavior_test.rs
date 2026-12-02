@@ -1030,10 +1030,15 @@ fn sdk_window_input(fixture: &Fixture) -> GetWindowStateInput {
         max_depth: None,
         max_dimension: None,
         max_image_dimension: None,
+        format: None,
+        quality: None,
         tree_format: None,
         since: None,
         verbose: None,
         full_output: None,
+        detail: None,
+        skeleton_depth: None,
+        drill: None,
     }
 }
 
@@ -1097,6 +1102,7 @@ fn sdk_background_click(fixture: &Fixture, token: String) -> ClickInput {
         session: None,
         button: None,
         count: None,
+        visual_verify: None,
     }
 }
 
@@ -1822,6 +1828,9 @@ fn shared_case_with_native_hyprland(
                 vec![RefusalCode::BackgroundUnavailable]
             }
             ("tauri", "hotkey", _) | ("tauri", "scroll", Targeting::Px) => {
+                vec![RefusalCode::BackgroundUnavailable]
+            }
+            ("tauri", "type_text" | "type_submit" | "editor_save", Targeting::Ax) => {
                 vec![RefusalCode::BackgroundUnavailable]
             }
             ("tauri", "drag", Targeting::Px) => vec![RefusalCode::BackgroundOccluded],
