@@ -4,8 +4,12 @@
 //! UI Automation (UIA) tree walking for Windows.
 //!
 //! Produces the same Markdown format as the macOS AX tree:
-//!   `INDENT- [N] ControlType "Name" [value="..." id=... actions=[...]]`
+//!   `INDENT- [N] ControlType "Name" [value="..." id=... selected=true actions=[...]]`
 //!   `INDENT- ControlType "Name" = "Value" [id=... enabled=false]` (non-indexed read-only elements)
+//!
+//! `selected=true|false` appears when the element exposes a toggle or
+//! selection state (TogglePattern or SelectionItemPattern), matching the
+//! `selected` field of the structured `elements` entry.
 //!
 //! Uses IUIAutomation COM interface (available Windows 7+).
 //! Uses IUIAutomationCacheRequest to batch-fetch all properties in one RPC
@@ -1256,6 +1260,9 @@ pub(crate) fn format_node_line(node: &UiaNode) -> String {
         if node.enabled == Some(false) {
             attrs.push("enabled=false".to_owned());
         }
+        if let Some(selected) = node.selected {
+            attrs.push(format!("selected={selected}"));
+        }
         if node.is_password == Some(true) {
             attrs.push("password".to_owned());
         }
@@ -1285,6 +1292,9 @@ pub(crate) fn format_node_line(node: &UiaNode) -> String {
         }
         if node.enabled == Some(false) {
             attrs.push("enabled=false".to_owned());
+        }
+        if let Some(selected) = node.selected {
+            attrs.push(format!("selected={selected}"));
         }
         if node.is_password == Some(true) {
             attrs.push("password".to_owned());
@@ -1339,7 +1349,7 @@ mod tests {
         };
         assert_eq!(
             format_node_line(&node),
-            "- [7] CheckBox \"Reset\" [id=chk-reset enabled=false actions=[toggle]]"
+            "- [7] CheckBox \"Reset\" [id=chk-reset enabled=false selected=false actions=[toggle]]"
         );
         let enabled = UiaNode {
             enabled: Some(true),
@@ -1347,7 +1357,66 @@ mod tests {
         };
         assert_eq!(
             format_node_line(&enabled),
-            "- [7] CheckBox \"Reset\" [id=chk-reset actions=[toggle]]"
+            "- [7] CheckBox \"Reset\" [id=chk-reset selected=false actions=[toggle]]"
+        );
+    }
+
+    #[test]
+    fn a_row_shows_its_toggle_or_selection_state() {
+        // A toggle's on/off state and a radio item's selection appear on the
+        // same row as its automation ID, so a caller holding the ID can read
+        // the state without matching an `elements` entry by label (#6385).
+        let toggle = UiaNode {
+            element_index: Some(115),
+            control_type: "Button".into(),
+            name: Some("Rapid charge".into()),
+            value: None,
+            automation_id: Some("rapid-charge-checkbox".into()),
+            help_text: None,
+            accelerator_key: None,
+            access_key: None,
+            actions: vec!["toggle".into(), "set_value".into()],
+            enabled: Some(true),
+            selected: Some(true),
+            is_password: None,
+            element_ptr: 0,
+            center_x: 0,
+            center_y: 0,
+            rect: None,
+            msaa_role: None,
+            depth: 0,
+            parent_element_index: None,
+            in_web_content: false,
+            native_document: false,
+        };
+        assert_eq!(
+            format_node_line(&toggle),
+            "- [115] Button \"Rapid charge\" [id=rapid-charge-checkbox selected=true actions=[toggle,set_value]]"
+        );
+        let off = UiaNode {
+            selected: Some(false),
+            ..toggle
+        };
+        assert_eq!(
+            format_node_line(&off),
+            "- [115] Button \"Rapid charge\" [id=rapid-charge-checkbox selected=false actions=[toggle,set_value]]"
+        );
+        // No toggle or selection pattern: no state is claimed.
+        let plain = UiaNode {
+            selected: None,
+            ..off
+        };
+        assert_eq!(
+            format_node_line(&plain),
+            "- [115] Button \"Rapid charge\" [id=rapid-charge-checkbox actions=[toggle,set_value]]"
+        );
+
+        // A read-only row with a state shows it too.
+        let mut item = display_only("ListItem", "Archived", "itmArchived");
+        item.selected = Some(true);
+        assert_eq!(
+            format_node_line(&item),
+            "- ListItem \"Archived\" [id=itmArchived selected=true]"
         );
     }
 
