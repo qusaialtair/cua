@@ -24,6 +24,7 @@ The portable lessons are:
 
 The Windows branch contains these latest local commits:
 
+- `51dc262` — measure synthetic pointer injection from the virtual-desktop origin
 - `894d6eb` — disclose drag cursor-restoration uncertainty
 - `04c76bf` — describe synthetic pen/touch routes accurately
 - `6a23fb1` — wait out transient Shell Handwriting occlusion
@@ -32,12 +33,12 @@ The Windows branch contains these latest local commits:
 
 Useful validation facts:
 
-- Windows platform suite: **424 passed / 0 failed / 9 ignored** after the drag-disclosure change.
-- Exact installed Windows binary hash at handoff: `39efc300134176aa6b659aa91fedc91a96ce1ced655d9b22add3fd606387137c`.
+- Windows platform suite: **428 passed / 0 failed / 9 ignored** after the virtual-desktop injection correction.
+- Exact installed Windows binary hash at handoff: `9f3deb7c037963700ff4445cfa9283f4dd3600e92b6ad5581f441efdfbef490b`.
+- Exact-binary focused matrix after the virtual-desktop correction: **4 pass / 0 fail / 0 unknown** for browser click variants, Qt double-click, browser multi-stroke drag, and Electron embedded drag.
 - Exact-binary pen-drag cursor proof passed: a normal right-button pen drag restored the parked cursor, while deliberate mid-stroke user movement was preserved.
-- Debug browser/Electron drag rows passed before the host display topology changed.
 
-Important unresolved Windows evidence boundary: after the workstation changed to a mixed-monitor/mixed-DPI topology, the exact final browser/Electron focused matrix failed with zero changed pixels. The same failure occurred when rerunning the previously passing debug binary, so current evidence points to a harness/host coordinate-space regression rather than the drag-disclosure patch. Do not treat that Windows failure as macOS evidence. If continuing Windows work, root-cause coordinate spaces under mixed DPI first.
+The earlier multi-monitor failure was root-caused as a Windows injection-coordinate bug, not a harness-only issue: `InjectSyntheticPointerInput` measures `ptPixelLocation` from the virtual desktop's top-left rather than the primary monitor origin. Do not treat that pre-fix failure as macOS evidence, but do carry forward the lesson that negative-origin and scaled multi-monitor geometry must be tested explicitly.
 
 ## macOS architecture map
 
