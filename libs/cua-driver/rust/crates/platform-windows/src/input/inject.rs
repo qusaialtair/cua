@@ -337,7 +337,8 @@ impl InjectClickOutcome {
 /// barrel button is held for the contact, which the system maps to a secondary
 /// (right) click — both for `WM_POINTER`-aware apps (Chromium/WPF/UWP) and via
 /// pen→mouse promotion for legacy Win32. A fresh synthetic pen device is
-/// created and destroyed per tap (right/middle clicks are rare).
+/// created and destroyed per tap. Pen input is reserved for secondary clicks:
+/// primary taps use touch so Windows does not activate Shell Handwriting.
 fn pen_taps(sx: i32, sy: i32, barrel: bool, count: usize) -> Result<()> {
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
@@ -399,8 +400,9 @@ fn pen_taps(sx: i32, sy: i32, barrel: bool, count: usize) -> Result<()> {
 /// click-activation raise stays invisible, then the user's foreground is
 /// restored.
 ///
-/// - `left`  → synthetic-pen primary tap (proven path; promoted to a left click
-///   for non-pointer-aware apps, and accepted directly by Chromium/WPF/UWP).
+/// - `left`  → synthetic-touch primary tap (avoids Shell Handwriting; promoted
+///   to a left click for non-pointer-aware apps, and accepted directly by
+///   Chromium/WPF/UWP).
 /// - `right` → synthetic-pen tap with the barrel button held (secondary click).
 /// - `middle`→ unsupported (no clean pointer mapping); returns `Err` so the
 ///   caller can fall back to its existing routing / structured error.
@@ -465,7 +467,14 @@ pub fn inject_click_screen(
     // the activation race for legacy pen→mouse promotion.
     let _noact = NoActivateGuard::arm(target_h);
     // One synthetic device does all `count` taps (single/double/triple click).
-    let result = pen_taps(sx, sy, barrel, count);
+    // Primary taps use touch so they do not activate Shell Handwriting; barrel
+    // taps have no touch equivalent and remain on the pen path. The persistent
+    // touch digitizer is shared with the drag actuator and serialized by its mutex.
+    let result = if barrel {
+        pen_taps(sx, sy, barrel, count)
+    } else {
+        touch_taps(sx, sy, count)
+    };
     unsafe {
         settle_background_foreground(prev_fg, target_h);
     }
@@ -896,6 +905,76 @@ fn pen_drag_path(screen_path: &[(i32, i32)], steps: usize, barrel: bool) -> Resu
 /// other stylus/pointer-aware frameworks) consume the contact as touch/stylus
 /// and promote it to mouse INTERNALLY, without the OS moving the system cursor.
 static TOUCH_DEV: Mutex<isize> = Mutex::new(0);
+
+/// One or more primary touch taps at a fixed screen point through the
+/// persistent synthetic touch digitizer. Unlike pen input, touch does not
+/// activate the Shell Handwriting hit-test canvas. The standing device is
+/// required for reliable touch/stylus processing; do not destroy it per tap.
+fn touch_taps(sx: i32, sy: i32, count: usize) -> Result<()> {
+    let mut dev_guard = TOUCH_DEV.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let dev = if *dev_guard != 0 {
+            HSYNTHETICPOINTERDEVICE(*dev_guard as *mut c_void)
+        } else {
+            let d = CreateSyntheticPointerDevice(PT_TOUCH, 1, POINTER_FEEDBACK_DEFAULT)
+                .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(TOUCH): {e}"))?;
+            *dev_guard = d.0 as isize;
+            d
+        };
+        let mk = |flags| POINTER_TYPE_INFO {
+            r#type: PT_TOUCH,
+            Anonymous: POINTER_TYPE_INFO_0 {
+                touchInfo: POINTER_TOUCH_INFO {
+                    pointerInfo: POINTER_INFO {
+                        pointerType: PT_TOUCH,
+                        pointerId: 0,
+                        pointerFlags: flags,
+                        sourceDevice: HANDLE::default(),
+                        hwndTarget: HWND::default(),
+                        ptPixelLocation: POINT { x: sx, y: sy },
+                        ..Default::default()
+                    },
+                    touchFlags: 0,
+                    touchMask: 0,
+                    rcContact: RECT {
+                        left: sx - 2,
+                        top: sy - 2,
+                        right: sx + 2,
+                        bottom: sy + 2,
+                    },
+                    rcContactRaw: RECT {
+                        left: sx - 2,
+                        top: sy - 2,
+                        right: sx + 2,
+                        bottom: sy + 2,
+                    },
+                    orientation: 0,
+                    pressure: 512,
+                },
+            },
+        };
+        let mut result: Result<()> = Ok(());
+        let n = count.max(1);
+        for i in 0..n {
+            let down = mk(POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+            let r1 = InjectSyntheticPointerInput(dev, &[down]);
+            sleep(Duration::from_millis(25));
+            let up = mk(POINTER_FLAG_UP);
+            let r2 = InjectSyntheticPointerInput(dev, &[up]);
+            if let Err(e) = r1.and(r2) {
+                result = Err(
+                    StrokeInterrupted(format!("InjectSyntheticPointerInput(touch): {e}")).into(),
+                );
+                break;
+            }
+            if i + 1 < n {
+                sleep(Duration::from_millis(70));
+            }
+        }
+        result?;
+    }
+    Ok(())
+}
 
 /// One polyline **touch** press-drag-release via the persistent [`TOUCH_DEV`].
 /// Unlike a pen (an absolute *cursor* device — injecting one drags the user's
