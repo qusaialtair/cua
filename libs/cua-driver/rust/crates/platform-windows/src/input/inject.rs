@@ -354,6 +354,41 @@ fn drag_cursor_restore_uncertainty(
     }
 }
 
+/// `InjectSyntheticPointerInput` measures `ptPixelLocation` from the top-left
+/// corner of the virtual desktop, not from the primary monitor's origin like
+/// ordinary Win32 screen coordinates. On a layout with a monitor left of (or
+/// above) the primary, passing screen coordinates through unchanged lands the
+/// input `SM_XVIRTUALSCREEN`/`SM_YVIRTUALSCREEN` pixels away, often on another
+/// monitor. See upstream #1981; this is the same virtual-desktop correction,
+/// preserved separately from cursor-ownership screen coordinates.
+fn screen_to_injection_point(sx: i32, sy: i32, virtual_left: i32, virtual_top: i32) -> (i32, i32) {
+    (
+        sx.saturating_sub(virtual_left),
+        sy.saturating_sub(virtual_top),
+    )
+}
+
+/// [`screen_to_injection_point`] against the live virtual-desktop origin.
+fn injection_point(sx: i32, sy: i32) -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    let (left, top) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
+    screen_to_injection_point(sx, sy, left, top)
+}
+
+fn screen_path_to_injection_path(screen_path: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    screen_path
+        .iter()
+        .map(|&(x, y)| injection_point(x, y))
+        .collect()
+}
+
 /// One down→up **pen** tap at screen `(sx, sy)`. When `barrel` is set the pen's
 /// barrel button is held for the contact, which the system maps to a secondary
 /// (right) click — both for `WM_POINTER`-aware apps (Chromium/WPF/UWP) and via
@@ -361,6 +396,7 @@ fn drag_cursor_restore_uncertainty(
 /// created and destroyed per tap. Pen input is reserved for secondary clicks:
 /// primary taps use touch so Windows does not activate Shell Handwriting.
 fn pen_taps(sx: i32, sy: i32, barrel: bool, count: usize) -> Result<()> {
+    let (sx, sy) = injection_point(sx, sy);
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
             .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(PEN): {e}"))?;
@@ -913,8 +949,9 @@ fn pen_drag_path(
     if screen_path.len() < 2 {
         bail!("pen drag path requires at least two points");
     }
-    let (sx0, sy0) = screen_path[0];
-    let (sx1, sy1) = *screen_path.last().expect("non-empty pen path");
+    let injected_points = screen_path_to_injection_path(screen_path);
+    let (sx0, sy0) = injected_points[0];
+    let (sx1, sy1) = *injected_points.last().expect("non-empty pen injection path");
     let mut prev_cursor = POINT::default();
     let prev_cursor_valid = unsafe { GetCursorPos(&mut prev_cursor) }.is_ok();
     let cursor_restore_uncertainty;
@@ -953,11 +990,12 @@ fn pen_drag_path(
         let mut res = InjectSyntheticPointerInput(dev, &[down]);
         // Interpolated in-contact moves so frameworks that gate drag-tracking on
         // motion (rather than a single down→up) see a continuous stroke.
-        let move_samples = crate::input::path::sample_polyline(screen_path, steps);
-        let mut ownership_path = Vec::with_capacity(move_samples.len() + 1);
-        ownership_path.push((sx0, sy0));
-        ownership_path.extend(move_samples.iter().copied());
-        for &(x, y) in &move_samples {
+        let injection_samples = crate::input::path::sample_polyline(&injected_points, steps);
+        let ownership_samples = crate::input::path::sample_polyline(screen_path, steps);
+        let mut ownership_path = Vec::with_capacity(ownership_samples.len() + 1);
+        ownership_path.push(screen_path[0]);
+        ownership_path.extend(ownership_samples.iter().copied());
+        for &(x, y) in &injection_samples {
             sleep(Duration::from_millis(8));
             let mv = mk(
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
@@ -1005,6 +1043,7 @@ static TOUCH_DEV: Mutex<isize> = Mutex::new(0);
 /// activate the Shell Handwriting hit-test canvas. The standing device is
 /// required for reliable touch/stylus processing; do not destroy it per tap.
 fn touch_taps(sx: i32, sy: i32, count: usize) -> Result<()> {
+    let (sx, sy) = injection_point(sx, sy);
     let mut dev_guard = TOUCH_DEV.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let dev = if *dev_guard != 0 {
@@ -1085,8 +1124,11 @@ fn touch_drag_path(
     if screen_path.len() < 2 {
         bail!("touch drag path requires at least two points");
     }
-    let (sx0, sy0) = screen_path[0];
-    let (sx1, sy1) = *screen_path.last().expect("non-empty touch path");
+    let injected_points = screen_path_to_injection_path(screen_path);
+    let (sx0, sy0) = injected_points[0];
+    let (sx1, sy1) = *injected_points
+        .last()
+        .expect("non-empty touch injection path");
     let mut dev_guard = TOUCH_DEV.lock().unwrap_or_else(|e| e.into_inner());
     let cursor_restore_uncertainty;
     unsafe {
@@ -1157,11 +1199,13 @@ fn touch_drag_path(
         } else {
             steps.clamp(1, 3)
         };
-        let move_samples = crate::input::path::sample_polyline(screen_path, effective_steps);
-        let mut ownership_path = Vec::with_capacity(move_samples.len() + 1);
-        ownership_path.push((sx0, sy0));
-        ownership_path.extend(move_samples.iter().copied());
-        for &(x, y) in &move_samples {
+        let injection_samples =
+            crate::input::path::sample_polyline(&injected_points, effective_steps);
+        let ownership_samples = crate::input::path::sample_polyline(screen_path, effective_steps);
+        let mut ownership_path = Vec::with_capacity(ownership_samples.len() + 1);
+        ownership_path.push(screen_path[0]);
+        ownership_path.extend(ownership_samples.iter().copied());
+        for &(x, y) in &injection_samples {
             sleep(Duration::from_millis(2));
             let mv = mk(
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
@@ -1291,6 +1335,39 @@ pub fn inject_drag_path_screen(
         settle_background_foreground(prev_fg, target_h);
     }
     r
+}
+
+#[cfg(test)]
+mod injection_point_tests {
+    use super::screen_to_injection_point;
+
+    #[test]
+    fn primary_at_origin_is_unchanged() {
+        assert_eq!(screen_to_injection_point(1000, 700, 0, 0), (1000, 700));
+    }
+
+    #[test]
+    fn monitor_left_of_primary_shifts_by_its_width() {
+        assert_eq!(screen_to_injection_point(1000, 700, -1760, 0), (2760, 700));
+        assert_eq!(screen_to_injection_point(-1000, 700, -1760, 0), (760, 700));
+        assert_eq!(screen_to_injection_point(-1760, 0, -1760, 0), (0, 0));
+    }
+
+    #[test]
+    fn monitor_above_primary_shifts_y() {
+        assert_eq!(
+            screen_to_injection_point(-5, -10, -1920, -1080),
+            (1915, 1070)
+        );
+    }
+
+    #[test]
+    fn extreme_values_saturate() {
+        assert_eq!(
+            screen_to_injection_point(i32::MAX, 0, -1, 0),
+            (i32::MAX, 0)
+        );
+    }
 }
 
 #[cfg(test)]
