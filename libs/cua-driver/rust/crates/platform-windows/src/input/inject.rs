@@ -445,7 +445,7 @@ pub fn inject_click_screen(
     // NOT raise to win the hit-test (that's the foreground rung's job, which the
     // agent opts into). Instead bail — the caller surfaces `background_unavailable`
     // and the agent escalates to `delivery_mode:"foreground"`.
-    if unsafe { !target_visible_at_point(target_h, sx, sy) } {
+    if unsafe { !target_visible_after_shell_handwriting_settle(target_h, sx, sy) } {
         let occluder = unsafe { occluder_description_at_point(target_h, sx, sy) };
         bail!(
             "background coordinate injection cannot reach this target at ({sx},{sy}) \
@@ -514,6 +514,51 @@ pub(crate) unsafe fn target_visible_at_point(target: HWND, sx: i32, sy: i32) -> 
     let top_root = GetAncestor(top, GA_ROOT);
     let target_root = GetAncestor(target, GA_ROOT);
     !top_root.0.is_null() && top_root == target_root
+}
+
+fn is_shell_handwriting_canvas_class(class_name: &str) -> bool {
+    class_name.starts_with("ShellHandwritingCanvas")
+}
+
+unsafe fn shell_handwriting_canvas_hit_at_point(sx: i32, sy: i32) -> bool {
+    let top = WindowFromPoint(POINT { x: sx, y: sy });
+    if top.0.is_null() {
+        return false;
+    }
+    let top_root = GetAncestor(top, GA_ROOT);
+    let root = if top_root.0.is_null() { top } else { top_root };
+    let mut class_buf = [0u16; 128];
+    let class_len = GetClassNameW(root, &mut class_buf).max(0) as usize;
+    let class = String::from_utf16_lossy(&class_buf[..class_len]);
+    is_shell_handwriting_canvas_class(&class)
+}
+
+/// Visibility check for coordinate-routed injection. Windows Shell Handwriting
+/// can briefly promote its fullscreen canvas after pen input while it decides
+/// whether a stroke is handwriting; while that canvas is hit-test active it
+/// consumes pen input instead of forwarding it. Because that state is normally
+/// transient, wait for it to settle before treating the target as occluded. A
+/// persistent canvas or any other occluder still refuses honestly.
+unsafe fn target_visible_after_shell_handwriting_settle(target: HWND, sx: i32, sy: i32) -> bool {
+    if target_visible_at_point(target, sx, sy) {
+        return true;
+    }
+    if !shell_handwriting_canvas_hit_at_point(sx, sy) {
+        return false;
+    }
+    // Measured Windows 11 Shell Handwriting activation is about 1.3–1.5 s.
+    // Use a bounded grace window above that; a genuinely active handwriting
+    // session remains an occlusion/refusal rather than being interrupted.
+    for _ in 0..22 {
+        sleep(Duration::from_millis(100));
+        if target_visible_at_point(target, sx, sy) {
+            return true;
+        }
+        if !shell_handwriting_canvas_hit_at_point(sx, sy) {
+            return false;
+        }
+    }
+    false
 }
 
 fn compact_window_title(raw: &str) -> String {
@@ -1155,7 +1200,7 @@ pub fn inject_drag_path_screen(
     }
     // Coordinate-routed touch/pen lands on the topmost VISIBLE window at the
     // start point. If the target is occluded there, bail rather than raise it.
-    if unsafe { !target_visible_at_point(target_h, sx0, sy0) } {
+    if unsafe { !target_visible_after_shell_handwriting_settle(target_h, sx0, sy0) } {
         let occluder = unsafe { occluder_description_at_point(target_h, sx0, sy0) };
         bail!(
             "background drag cannot reach this target at the start point ({sx0},{sy0}) \
@@ -1186,6 +1231,15 @@ pub fn inject_drag_path_screen(
 #[cfg(test)]
 mod iconic_sentinel_tests {
     use super::*;
+
+    #[test]
+    fn shell_handwriting_canvas_class_match_is_prefix_based() {
+        assert!(is_shell_handwriting_canvas_class(
+            "ShellHandwritingCanvas {18E91349-E229-4995-8049-7437243BBCC3}"
+        ));
+        assert!(!is_shell_handwriting_canvas_class("ShellHandwriting"));
+        assert!(!is_shell_handwriting_canvas_class("Chrome_WidgetWin_1"));
+    }
 
     #[test]
     fn compact_window_title_collapses_whitespace_and_bounds_length() {
