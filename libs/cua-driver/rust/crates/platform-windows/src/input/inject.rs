@@ -407,10 +407,10 @@ fn pen_taps(sx: i32, sy: i32, barrel: bool, count: usize) -> Result<()> {
 /// - `middle`→ unsupported (no clean pointer mapping); returns `Err` so the
 ///   caller can fall back to its existing routing / structured error.
 ///
-/// We use the same `CreateSyntheticPointerDevice`/`InjectSyntheticPointerInput`
-/// path for both buttons — `InjectTouchInput` proved unreliable for left-clicks
-/// on Chromium content (returned errors), whereas synthetic-pen injection lands
-/// reliably and routes by coordinate with no foreground dependency.
+/// Both device types use `CreateSyntheticPointerDevice`/`InjectSyntheticPointerInput`.
+/// This is not the legacy `InjectTouchInput` API, which proved unreliable for
+/// left-clicks on Chromium content; synthetic pointer-device input lands reliably
+/// and routes by coordinate with no foreground dependency.
 pub fn inject_click_screen(
     target: u64,
     sx: i32,

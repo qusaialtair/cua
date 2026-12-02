@@ -711,7 +711,7 @@ impl Tool for DragTool {
             let (inj, ()) = tokio::join!(inj, visual_drag);
             return match inj {
                 Ok(Ok(())) => ToolResult::text(format!(
-                    "✅ Sent drag via synthetic-pen injection on pid {raw_pid} \
+                    "✅ Sent drag via synthetic pen/touch injection on pid {raw_pid} \
                          from screen ({sx_from},{sy_from}) → ({sx_to},{sy_to}) \
                          (delivery_mode:background, PostMessage would have been dropped)."
                 )),
